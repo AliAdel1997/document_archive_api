@@ -62,7 +62,7 @@ D:\document_archive_api\deploy
 ### 5.1 إنشاء قاعدة البيانات وتشغيل SQL
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "D:\document_archive_api\deploy\scripts\install-database.ps1" -InstallRoot "D:\document_archive_api\deploy" -DatabasePassword "PASSWORD_HERE"
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\document_archive_api\deploy\scripts\install-database.ps1" -InstallRoot "D:\document_archive_api\deploy" -DatabasePassword "ali"
 ```
 
 إذا كان `psql` غير معروف:
@@ -74,7 +74,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "D:\document_archive_api\dep
 ### 5.2 إنشاء ملف `.env`
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "D:\document_archive_api\deploy\scripts\create-api-env.ps1" -InstallRoot "D:\document_archive_api\deploy" -DatabasePassword "PASSWORD_HERE" -AdminUsername "admin" -AdminPassword "Admin@12345"
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\document_archive_api\deploy\scripts\create-api-env.ps1" -InstallRoot "D:\document_archive_api\deploy" -DatabasePassword "ali" -AdminUsername "admin" -AdminPassword "Admin@12345"
 ```
 
 ### 5.3 التشغيل اليدوي الأول

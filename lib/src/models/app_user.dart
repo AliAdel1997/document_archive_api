@@ -21,4 +21,14 @@ class AppUser {
       role: json['role']?.toString() ?? '',
     );
   }
+
+  /// يحول بيانات المستخدم إلى JSON حتى يمكن حفظ الجلسة محلياً.
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'fullName': fullName,
+      'username': username,
+      'role': role,
+    };
+  }
 }

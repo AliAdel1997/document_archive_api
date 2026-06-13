@@ -10,7 +10,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('أرشفة يومية الحسابات'), findsOneWidget);
-    expect(find.text('تسجيل الدخول'), findsOneWidget);
+    expect(find.text('أرشفة مستندات الحسابات'), findsOneWidget);
+    expect(find.text('دخول إلى النظام'), findsOneWidget);
   });
 }

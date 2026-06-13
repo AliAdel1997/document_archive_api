@@ -28,6 +28,23 @@ function Invoke-Psql {
   }
 }
 
+function ConvertTo-TrimmedText {
+  param(
+    [AllowNull()]
+    [object]$Value
+  )
+
+  if ($null -eq $Value) {
+    return ""
+  }
+
+  if ($Value -is [array]) {
+    return ($Value -join "").Trim()
+  }
+
+  return $Value.ToString().Trim()
+}
+
 $env:PGPASSWORD = $DatabasePassword
 
 try {
@@ -35,8 +52,9 @@ try {
   if ($LASTEXITCODE -ne 0) {
     throw "Could not check database existence."
   }
+  $databaseExists = ConvertTo-TrimmedText $databaseExists
 
-  if ($RecreateDatabase -and $databaseExists.Trim() -eq '1') {
+  if ($RecreateDatabase -and $databaseExists -eq '1') {
     Invoke-Psql -Arguments @(
       '-h', $DatabaseHost,
       '-p', $DatabasePort,
@@ -47,7 +65,7 @@ try {
     $databaseExists = ''
   }
 
-  if ($databaseExists.Trim() -ne '1') {
+  if ($databaseExists -ne '1') {
     Invoke-Psql -Arguments @(
       '-h', $DatabaseHost,
       '-p', $DatabasePort,

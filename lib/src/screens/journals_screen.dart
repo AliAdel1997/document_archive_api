@@ -28,8 +28,8 @@ class JournalsScreen extends StatefulWidget {
   final UserSession session;
   final JournalApiService journalApiService;
   final ConnectionSettingsService connectionSettingsService;
-  final ValueChanged<String> onBaseUrlChanged;
-  final VoidCallback onLogout;
+  final Future<void> Function(String) onBaseUrlChanged;
+  final Future<void> Function() onLogout;
 
   @override
   State<JournalsScreen> createState() => _JournalsScreenState();
@@ -48,6 +48,12 @@ class _JournalsScreenState extends State<JournalsScreen> {
   String? _errorMessage;
   int _currentPage = 1;
 
+  bool get _canWrite =>
+      widget.session.user.role == 'admin' ||
+      widget.session.user.role == 'accountant';
+
+  bool get _canDelete => widget.session.user.role == 'admin';
+
   @override
   void initState() {
     super.initState();
@@ -65,9 +71,14 @@ class _JournalsScreenState extends State<JournalsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: const Color(0xFFF4F7F6),
       appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        title: const Text('سجل اليوميات'),
+        backgroundColor: const Color(0xFFF4F7F6),
+        surfaceTintColor: Colors.transparent,
+        title: const Text(
+          'نظام أرشفة المستندات',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
         actions: [
           IconButton(
             onPressed: _openConnectionSettings,
@@ -88,7 +99,10 @@ class _JournalsScreenState extends State<JournalsScreen> {
           Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(widget.session.user.fullName),
+              child: _UserChip(
+                name: widget.session.user.fullName,
+                role: _roleLabel(widget.session.user.role),
+              ),
             ),
           ),
           IconButton(
@@ -98,24 +112,31 @@ class _JournalsScreenState extends State<JournalsScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openCreateForm,
-        backgroundColor: const Color(0xFF0F766E),
-        foregroundColor: Colors.white,
-        icon: const Icon(Icons.add),
-        label: const Text('إضافة يومية'),
-      ),
+      floatingActionButton: _canWrite
+          ? FloatingActionButton.extended(
+              onPressed: _openCreateForm,
+              backgroundColor: const Color(0xFF0F766E),
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add),
+              label: const Text('إضافة مستند'),
+            )
+          : null,
       body: RefreshIndicator(
         onRefresh: _loadJournals,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _buildHeaderCard(context),
-            const SizedBox(height: 16),
-            _buildFiltersCard(),
-            const SizedBox(height: 16),
-            _buildResultSection(context),
-          ],
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1180),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+              children: [
+                _buildHeaderCard(context),
+                const SizedBox(height: 16),
+                _buildFiltersCard(),
+                const SizedBox(height: 18),
+                _buildResultSection(context),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -123,117 +144,405 @@ class _JournalsScreenState extends State<JournalsScreen> {
 
   /// يعرض بطاقة ترحيب سريعة بالمستخدم الحالي.
   Widget _buildHeaderCard(BuildContext context) {
+    final result = _result;
+    final visibleItems = result?.items.length ?? 0;
+    final totalItems = result?.total ?? 0;
+    final totalAmount = result == null
+        ? 0.0
+        : result.items.fold<double>(0, (sum, item) => sum + item.amount);
+
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(22),
         gradient: const LinearGradient(
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
-          colors: [Color(0xFF0F766E), Color(0xFF1D8B83), Color(0xFF65AFA8)],
+          colors: [Color(0xFF0B5F59), Color(0xFF0F766E), Color(0xFF29968C)],
         ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF0F766E).withValues(alpha: 0.22),
+            blurRadius: 22,
+            offset: const Offset(0, 12),
+          ),
+        ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Wrap(
+        spacing: 18,
+        runSpacing: 18,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Text(
-            'مرحباً ${widget.session.user.fullName}',
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
+          SizedBox(
+            width: 420,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'مرحباً ${widget.session.user.fullName}',
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'تابع المستندات المالية وابحث عنها وارفع مرفقاتها من مكان واحد.',
+                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                    color: Colors.white.withValues(alpha: 0.9),
+                    height: 1.5,
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            'يمكنك من هنا البحث في اليوميات، إضافة سجل جديد، أو متابعة المرفقات.',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Colors.white.withValues(alpha: 0.92),
-            ),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _HeaderMetric(
+                label: 'إجمالي السجلات',
+                value: '$totalItems',
+                icon: Icons.folder_copy_outlined,
+              ),
+              _HeaderMetric(
+                label: 'المعروض الآن',
+                value: '$visibleItems',
+                icon: Icons.view_list_outlined,
+              ),
+              _HeaderMetric(
+                label: 'مبالغ الصفحة',
+                value: _formatAmount(totalAmount),
+                icon: Icons.payments_outlined,
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
+  /// يعرض عنوان قسم مع إجراء اختياري.
+  Widget _buildSectionTitle({
+    required String title,
+    required IconData icon,
+    Widget? trailing,
+  }) {
+    return Row(
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: const Color(0xFFE7F3F1),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: const Color(0xFF0F766E), size: 20),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          title,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        ),
+        const Spacer(),
+        if (trailing != null) trailing,
+      ],
+    );
+  }
+
+  /// يغلف الأقسام الرئيسية بشكل موحد.
+  Widget _buildPanel({required Widget child}) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE1E7E4)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 18,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildFieldShell({required double width, required Widget child}) {
+    return SizedBox(
+      width: width,
+      child: child,
+    );
+  }
+
+  Widget _buildSearchButton() {
+    return SizedBox(
+      height: 52,
+      child: FilledButton.icon(
+        onPressed: _applyFilters,
+        icon: const Icon(Icons.search),
+        label: const Text('بحث'),
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF0F766E),
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildClearFiltersButton() {
+    final hasFilters =
+        _searchController.text.trim().isNotEmpty ||
+        _monthController.text.trim().isNotEmpty ||
+        _documentType.isNotEmpty ||
+        _fiscalYearController.text.trim() != DateTime.now().year.toString();
+
+    return TextButton.icon(
+      onPressed: hasFilters
+          ? () {
+              _searchController.clear();
+              _monthController.clear();
+              _fiscalYearController.text = DateTime.now().year.toString();
+              setState(() {
+                _documentType = '';
+              });
+              _applyFilters();
+            }
+          : null,
+      icon: const Icon(Icons.filter_alt_off_outlined),
+      label: const Text('مسح الفلاتر'),
+    );
+  }
+
+  String _roleLabel(String role) {
+    switch (role) {
+      case 'admin':
+        return 'مدير';
+      case 'accountant':
+        return 'محاسب';
+      case 'viewer':
+        return 'مشاهد';
+      default:
+        return role;
+    }
+  }
+
+  String _formatAmount(num value) {
+    final fixed = value.toStringAsFixed(2);
+    final parts = fixed.split('.');
+    final buffer = StringBuffer();
+    final whole = parts.first;
+
+    for (var index = 0; index < whole.length; index++) {
+      final remaining = whole.length - index;
+      buffer.write(whole[index]);
+      if (remaining > 1 && remaining % 3 == 1) {
+        buffer.write(',');
+      }
+    }
+
+    return '${buffer.toString()}.${parts.last}';
+  }
+
+  Color _documentTypeColor(String type) {
+    if (type == 'مستند قيد') {
+      return const Color(0xFF5B5BD6);
+    }
+    return const Color(0xFF0F766E);
+  }
+
+  IconData _documentTypeIcon(String type) {
+    if (type == 'مستند قيد') {
+      return Icons.receipt_long_outlined;
+    }
+    return Icons.request_quote_outlined;
+  }
+
+  String _monthName(int month) {
+    const months = [
+      'يناير',
+      'فبراير',
+      'مارس',
+      'أبريل',
+      'مايو',
+      'يونيو',
+      'يوليو',
+      'أغسطس',
+      'سبتمبر',
+      'أكتوبر',
+      'نوفمبر',
+      'ديسمبر',
+    ];
+
+    if (month < 1 || month > 12) {
+      return '$month';
+    }
+
+    return months[month - 1];
+  }
+
   /// يعرض الفلاتر بشكل مباشر وواضح.
   Widget _buildFiltersCard() {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'البحث والفلاتر',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+    return _buildPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSectionTitle(
+            title: 'البحث والفلاتر',
+            icon: Icons.tune_outlined,
+            trailing: _buildClearFiltersButton(),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _searchController,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              labelText: 'بحث في عنوان المستند أو رقم المستند أو التفاصيل',
+              suffixIcon: IconButton(
+                onPressed: () {
+                  _searchController.clear();
+                  _applyFilters();
+                },
+                icon: const Icon(Icons.clear),
+              ),
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                labelText: 'بحث في عنوان المستند أو رقم المستند أو التفاصيل',
-                suffixIcon: IconButton(
-                  onPressed: () {
-                    _searchController.clear();
-                    _applyFilters();
-                  },
-                  icon: const Icon(Icons.clear),
+            onSubmitted: (_) => _applyFilters(),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _buildFieldShell(
+                width: 180,
+                child: TextField(
+                  controller: _fiscalYearController,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.calendar_today_outlined),
+                    labelText: 'السنة المالية',
+                  ),
+                  onSubmitted: (_) => _applyFilters(),
                 ),
               ),
-              onSubmitted: (_) => _applyFilters(),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                SizedBox(
-                  width: 180,
-                  child: TextField(
-                    controller: _fiscalYearController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'السنة المالية',
+              _buildFieldShell(
+                width: 160,
+                child: TextField(
+                  controller: _monthController,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.date_range_outlined),
+                    labelText: 'الشهر',
+                  ),
+                  onSubmitted: (_) => _applyFilters(),
+                ),
+              ),
+              _buildFieldShell(
+                width: 220,
+                child: DropdownButtonFormField<String>(
+                  initialValue: _documentType,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.description_outlined),
+                    labelText: 'نوع المستند',
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: '', child: Text('الكل')),
+                    DropdownMenuItem(
+                      value: 'مستند صرف',
+                      child: Text('مستند صرف'),
                     ),
-                  ),
+                    DropdownMenuItem(
+                      value: 'مستند قيد',
+                      child: Text('مستند قيد'),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    setState(() {
+                      _documentType = value ?? '';
+                    });
+                  },
                 ),
-                SizedBox(
-                  width: 160,
-                  child: TextField(
-                    controller: _monthController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'الشهر'),
-                  ),
-                ),
-                SizedBox(
-                  width: 220,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _documentType,
-                    decoration: const InputDecoration(labelText: 'نوع المستند'),
-                    items: const [
-                      DropdownMenuItem(value: '', child: Text('الكل')),
-                      DropdownMenuItem(
-                        value: 'مستند صرف',
-                        child: Text('مستند صرف'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'مستند قيد',
-                        child: Text('مستند قيد'),
-                      ),
-                    ],
-                    onChanged: (value) {
-                      setState(() {
-                        _documentType = value ?? '';
-                      });
-                    },
-                  ),
-                ),
-                FilledButton.icon(
-                  onPressed: _applyFilters,
-                  icon: const Icon(Icons.search),
-                  label: const Text('بحث'),
-                ),
-              ],
+              ),
+              _buildSearchButton(),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLoadingState() {
+    return _buildPanel(
+      child: const Padding(
+        padding: EdgeInsets.symmetric(vertical: 34),
+        child: Center(child: CircularProgressIndicator()),
+      ),
+    );
+  }
+
+  Widget _buildErrorState() {
+    return _buildPanel(
+      child: Column(
+        children: [
+          const Icon(
+            Icons.wifi_off_outlined,
+            color: Color(0xFFB45309),
+            size: 42,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            _errorMessage!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 14),
+          FilledButton.icon(
+            onPressed: _loadJournals,
+            icon: const Icon(Icons.refresh),
+            label: const Text('إعادة المحاولة'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return _buildPanel(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Column(
+          children: [
+            Container(
+              width: 66,
+              height: 66,
+              decoration: BoxDecoration(
+                color: const Color(0xFFE7F3F1),
+                borderRadius: BorderRadius.circular(22),
+              ),
+              child: const Icon(
+                Icons.inventory_2_outlined,
+                color: Color(0xFF0F766E),
+                size: 34,
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'لا توجد مستندات مطابقة',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'جرّب تعديل الفلاتر أو إضافة مستند جديد.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFF64746F)),
             ),
           ],
         ),
@@ -244,158 +553,184 @@ class _JournalsScreenState extends State<JournalsScreen> {
   /// يعرض حالة النتائج والقائمة والصفحات.
   Widget _buildResultSection(BuildContext context) {
     if (_isLoading) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: CircularProgressIndicator(),
-        ),
-      );
+      return _buildLoadingState();
     }
 
     if (_errorMessage != null) {
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            children: [
-              Text(_errorMessage!),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: _loadJournals,
-                child: const Text('إعادة المحاولة'),
-              ),
-            ],
-          ),
-        ),
-      );
+      return _buildErrorState();
     }
 
     final result = _result;
     if (result == null || result.items.isEmpty) {
-      return const Card(
-        child: Padding(
-          padding: EdgeInsets.all(20),
-          child: Text('لا توجد يوميات مطابقة للفلاتر الحالية'),
-        ),
-      );
+      return _buildEmptyState();
     }
 
-    return Column(
-      children: [
-        Row(
-          children: [
-            Text(
-              'عدد السجلات: ${result.total}',
-              style: Theme.of(context).textTheme.titleMedium,
+    return _buildPanel(
+      child: Column(
+        children: [
+          _buildSectionTitle(
+            title: 'المستندات',
+            icon: Icons.folder_open_outlined,
+            trailing: Text(
+              'الصفحة ${result.page} من ${result.totalPages}',
+              style: const TextStyle(
+                color: Color(0xFF64746F),
+                fontWeight: FontWeight.w700,
+              ),
             ),
-            const Spacer(),
-            Text('الصفحة ${result.page} من ${result.totalPages}'),
-          ],
-        ),
-        const SizedBox(height: 12),
-        ...result.items.map(_buildJournalCard),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            OutlinedButton(
-              onPressed: result.page > 1
-                  ? () => _changePage(result.page - 1)
-                  : null,
-              child: const Text('السابق'),
-            ),
-            const SizedBox(width: 12),
-            FilledButton.tonal(
-              onPressed: result.page < result.totalPages
-                  ? () => _changePage(result.page + 1)
-                  : null,
-              child: const Text('التالي'),
-            ),
-          ],
-        ),
-      ],
+          ),
+          const SizedBox(height: 14),
+          ...result.items.map(_buildJournalCard),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                onPressed: result.page > 1
+                    ? () => _changePage(result.page - 1)
+                    : null,
+                icon: const Icon(Icons.chevron_right),
+                label: const Text('السابق'),
+              ),
+              const SizedBox(width: 12),
+              FilledButton.tonalIcon(
+                onPressed: result.page < result.totalPages
+                    ? () => _changePage(result.page + 1)
+                    : null,
+                icon: const Icon(Icons.chevron_left),
+                label: const Text('التالي'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
   /// يرسم بطاقة يومية واحدة مع العمليات الأساسية.
   Widget _buildJournalCard(JournalModel journal) {
-    return Card(
+    final typeColor = _documentTypeColor(journal.documentType);
+
+    return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'عنوان المستند: ${journal.documentTitle}',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+      decoration: BoxDecoration(
+        border: Border.all(color: const Color(0xFFE1E7E4)),
+        borderRadius: BorderRadius.circular(16),
+        color: const Color(0xFFFCFDFC),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => _openDetails(journal.id),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: typeColor.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      _documentTypeIcon(journal.documentType),
+                      color: typeColor,
                     ),
                   ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      journal.documentTitle,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
                   ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE7F3F1),
-                    borderRadius: BorderRadius.circular(30),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: typeColor.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                    child: Text(
+                      journal.documentType,
+                      style: TextStyle(
+                        color: typeColor,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
-                  child: Text(journal.documentType),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _InfoBadge(
+                    icon: Icons.tag_outlined,
+                    label: 'رقم المستند',
+                    value: journal.documentNumber,
+                  ),
+                  _InfoBadge(
+                    icon: Icons.event_outlined,
+                    label: 'التاريخ',
+                    value: journal.documentDate,
+                  ),
+                  _InfoBadge(
+                    icon: Icons.payments_outlined,
+                    label: 'المبلغ',
+                    value: _formatAmount(journal.amount),
+                  ),
+                  _InfoBadge(
+                    icon: Icons.calendar_month_outlined,
+                    label: 'الشهر',
+                    value: _monthName(journal.month),
+                  ),
+                ],
+              ),
+              if (journal.details.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  journal.details,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Color(0xFF505A55)),
                 ),
               ],
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _InfoBadge(label: 'المستند', value: journal.documentNumber),
-                _InfoBadge(label: 'التاريخ', value: journal.documentDate),
-                _InfoBadge(
-                  label: 'المبلغ',
-                  value: journal.amount.toStringAsFixed(2),
-                ),
-                _InfoBadge(label: 'الشهر', value: '${journal.month}'),
-              ],
-            ),
-            if (journal.details.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(
-                journal.details,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xFF505A55)),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: () => _openDetails(journal.id),
+                    icon: const Icon(Icons.visibility_outlined),
+                    label: const Text('التفاصيل'),
+                  ),
+                  if (_canWrite)
+                    OutlinedButton.icon(
+                      onPressed: () => _openEditForm(journal),
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('تعديل'),
+                    ),
+                  if (_canDelete)
+                    IconButton.filledTonal(
+                      onPressed: () => _deleteJournal(journal),
+                      tooltip: 'حذف',
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                ],
               ),
             ],
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.tonalIcon(
-                  onPressed: () => _openDetails(journal.id),
-                  icon: const Icon(Icons.visibility_outlined),
-                  label: const Text('التفاصيل'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _openEditForm(journal),
-                  icon: const Icon(Icons.edit_outlined),
-                  label: const Text('تعديل'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _deleteJournal(journal),
-                  icon: const Icon(Icons.delete_outline),
-                  label: const Text('حذف'),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -610,7 +945,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
       return;
     }
 
-    widget.onBaseUrlChanged(result);
+    await widget.onBaseUrlChanged(result);
 
     if (!mounted) {
       return;
@@ -677,9 +1012,109 @@ class _JournalsScreenState extends State<JournalsScreen> {
   }
 }
 
-class _InfoBadge extends StatelessWidget {
-  const _InfoBadge({required this.label, required this.value});
+class _UserChip extends StatelessWidget {
+  const _UserChip({required this.name, required this.role});
 
+  final String name;
+  final String role;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0xFFE1E7E4)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.account_circle_outlined, size: 18),
+          const SizedBox(width: 6),
+          Text(
+            name,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE7F3F1),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              role,
+              style: const TextStyle(
+                color: Color(0xFF0F766E),
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeaderMetric extends StatelessWidget {
+  const _HeaderMetric({
+    required this.label,
+    required this.value,
+    required this.icon,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 170,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: Colors.white, size: 22),
+          const SizedBox(height: 12),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.85),
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoBadge extends StatelessWidget {
+  const _InfoBadge({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
   final String label;
   final String value;
 
@@ -690,8 +1125,26 @@ class _InfoBadge extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFFF8F7F3),
         borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE7ECE9)),
       ),
-      child: Text('$label: $value'),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: const Color(0xFF0F766E)),
+          const SizedBox(width: 6),
+          Text(
+            '$label: ',
+            style: const TextStyle(
+              color: Color(0xFF64746F),
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -13,7 +13,7 @@ param(
   [string]$AdminUsername = "archive_admin",
   [Parameter(Mandatory = $true)]
   [string]$AdminPassword,
-  [string]$AdminFullName = "مدير النظام",
+  [string]$AdminFullName = "System Administrator",
   [bool]$LicenseEnforcement = $false
 )
 

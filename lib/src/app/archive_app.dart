@@ -6,6 +6,7 @@ import '../screens/login_screen.dart';
 import '../services/auth_api_service.dart';
 import '../services/connection_settings_service.dart';
 import '../services/journal_api_service.dart';
+import '../services/session_storage_service.dart';
 
 /// هذا الملف يجمع حالة الجلسة وينقل المستخدم بين الدخول والصفحة الرئيسية.
 class ArchiveApp extends StatefulWidget {
@@ -17,6 +18,7 @@ class ArchiveApp extends StatefulWidget {
 
 class _ArchiveAppState extends State<ArchiveApp> {
   final _connectionSettingsService = ConnectionSettingsService();
+  final _sessionStorageService = SessionStorageService();
   UserSession? _session;
   String _baseUrl = ConnectionSettingsService.defaultBaseUrl;
   bool _isInitializing = true;
@@ -24,7 +26,7 @@ class _ArchiveAppState extends State<ArchiveApp> {
   @override
   void initState() {
     super.initState();
-    _loadConnectionSettings();
+    _loadStartupState();
   }
 
   @override
@@ -90,9 +92,56 @@ class _ArchiveAppState extends State<ArchiveApp> {
     );
   }
 
-  /// يقرأ إعدادات الاتصال المحلية عند بدء التطبيق.
-  Future<void> _loadConnectionSettings() async {
+  /// يقرأ إعدادات الاتصال والجلسة المحفوظة عند بدء التطبيق.
+  Future<void> _loadStartupState() async {
     final baseUrl = await _connectionSettingsService.loadBaseUrl();
+    final savedSession = await _sessionStorageService.loadSession();
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _session = savedSession;
+      _baseUrl = savedSession?.baseUrl ?? baseUrl;
+      _isInitializing = false;
+    });
+  }
+
+  /// تحفظ الجلسة بعد نجاح تسجيل الدخول.
+  Future<void> _handleLoginSuccess(UserSession session) async {
+    await _sessionStorageService.saveSession(session);
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _session = session;
+      _baseUrl = session.baseUrl;
+    });
+  }
+
+  /// تمسح الجلسة الحالية وتعيد المستخدم لصفحة الدخول.
+  Future<void> _handleLogout() async {
+    await _sessionStorageService.clearSession();
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _session = null;
+    });
+  }
+
+  /// يحدث رابط الخادم داخل التطبيق بعد تغييره من الإعدادات.
+  Future<void> _handleBaseUrlChanged(String baseUrl) async {
+    final updatedSession = _session?.copyWith(baseUrl: baseUrl);
+
+    if (updatedSession != null) {
+      await _sessionStorageService.saveSession(updatedSession);
+    }
 
     if (!mounted) {
       return;
@@ -100,31 +149,7 @@ class _ArchiveAppState extends State<ArchiveApp> {
 
     setState(() {
       _baseUrl = baseUrl;
-      _isInitializing = false;
-    });
-  }
-
-  /// تحفظ الجلسة داخل الذاكرة بعد نجاح تسجيل الدخول.
-  void _handleLoginSuccess(UserSession session) {
-    setState(() {
-      _session = session;
-    });
-  }
-
-  /// تمسح الجلسة الحالية وتعيد المستخدم لصفحة الدخول.
-  void _handleLogout() {
-    setState(() {
-      _session = null;
-    });
-  }
-
-  /// يحدث رابط الخادم داخل التطبيق بعد تغييره من الإعدادات.
-  void _handleBaseUrlChanged(String baseUrl) {
-    setState(() {
-      _baseUrl = baseUrl;
-      if (_session != null) {
-        _session = _session!.copyWith(baseUrl: baseUrl);
-      }
+      _session = updatedSession;
     });
   }
 }

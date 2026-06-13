@@ -75,7 +75,7 @@ class _JournalFormScreenState extends State<JournalFormScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isEditMode ? 'تعديل اليومية' : 'إضافة يومية'),
+        title: Text(_isEditMode ? 'تعديل اليومية' : 'إضافة مستند'),
         backgroundColor: Colors.transparent,
       ),
       body: SingleChildScrollView(
