@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import '../database/database.dart';
 import '../models/user.dart';
 import '../utils/response_helper.dart';
+import 'audit_logger.dart';
 import 'auth_service.dart';
 
 /// هذا الملف يحتوي على منطق إدارة المستخدمين داخل النظام.
@@ -12,12 +13,15 @@ class UserService {
     Database? database,
     Uuid? uuid,
     AuthService? authService,
+    AuditLogger? auditLogger,
   }) : _database = database ?? Database.instance,
        _uuid = uuid ?? const Uuid(),
-       _authService = authService ?? AuthService(database: database);
+       _authService = authService ?? AuthService(database: database),
+       _auditLogger = auditLogger ?? const AuditLogger();
 
   final Database _database;
   final Uuid _uuid;
+  final AuditLogger _auditLogger;
   final AuthService _authService;
 
   /// يرجع جميع المستخدمين بدون كلمات المرور.
@@ -77,7 +81,7 @@ class UserService {
         parameters: {'id': userId, ...payload},
       );
 
-      await _insertAuditLog(
+      await _auditLogger.log(
         session,
         userId: actorUserId,
         action: 'CREATE_USER',
@@ -137,7 +141,7 @@ class UserService {
         parameters: {'id': userId, ...payload},
       );
 
-      await _insertAuditLog(
+      await _auditLogger.log(
         session,
         userId: actorUserId,
         action: 'UPDATE_USER',
@@ -174,7 +178,7 @@ class UserService {
         parameters: {'id': userId},
       );
 
-      await _insertAuditLog(
+      await _auditLogger.log(
         session,
         userId: actorUserId,
         action: 'DELETE_USER',
@@ -361,43 +365,5 @@ class UserService {
         );
       }
     }
-  }
-
-  /// يسجل عمليات المستخدمين داخل audit_logs.
-  Future<void> _insertAuditLog(
-    Session session, {
-    required String userId,
-    required String action,
-    required String tableName,
-    required String recordId,
-    required String description,
-  }) async {
-    await session.execute(
-      Sql.named('''
-        INSERT INTO audit_logs (
-          id,
-          user_id,
-          action,
-          table_name,
-          record_id,
-          description
-        ) VALUES (
-          @id,
-          @user_id,
-          @action,
-          @table_name,
-          @record_id,
-          @description
-        )
-        '''),
-      parameters: {
-        'id': _uuid.v4(),
-        'user_id': userId,
-        'action': action,
-        'table_name': tableName,
-        'record_id': recordId,
-        'description': description,
-      },
-    );
   }
 }

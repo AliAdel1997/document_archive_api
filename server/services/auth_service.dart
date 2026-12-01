@@ -11,15 +11,110 @@ import '../database/database.dart';
 import '../models/user.dart';
 import '../utils/app_environment.dart';
 import '../utils/response_helper.dart';
+import 'audit_logger.dart';
 
 /// هذا الملف يحتوي على منطق تسجيل الدخول وإنشاء التوكن.
 class AuthService {
-  AuthService({Database? database, Uuid? uuid})
+  AuthService({Database? database, Uuid? uuid, AuditLogger? auditLogger})
     : _database = database ?? Database.instance,
-      _uuid = uuid ?? const Uuid();
+      _uuid = uuid ?? const Uuid(),
+      _auditLogger = auditLogger ?? const AuditLogger();
 
   final Database _database;
   final Uuid _uuid;
+  final AuditLogger _auditLogger;
+
+  /// عدد المحاولات الفاشلة المسموحة قبل القفل المؤقت.
+  static const int maxFailedAttempts = 5;
+
+  /// مدة القفل بعد تجاوز المحاولات.
+  static const Duration lockoutDuration = Duration(minutes: 15);
+
+  /// عداد المحاولات الفاشلة لكل اسم مستخدم (في الذاكرة).
+  /// المفتاح هو اسم المستخدم بأحرف صغيرة، فـ Admin و admin عداد واحد.
+  final Map<String, _FailedLoginState> _failedLogins = {};
+
+  /// يرمي 429 إذا كان الحساب مقفلاً مؤقتاً.
+  void _ensureNotLockedOut(String key) {
+    final state = _failedLogins[key];
+    final lockedUntil = state?.lockedUntil;
+    if (lockedUntil == null) {
+      return;
+    }
+
+    final remaining = lockedUntil.difference(DateTime.now());
+    if (remaining.isNegative) {
+      // انتهى القفل: نبدأ من الصفر.
+      _failedLogins.remove(key);
+      return;
+    }
+
+    final minutes = remaining.inMinutes + 1;
+    throw ApiException(
+      message:
+          'تم قفل الحساب مؤقتاً بسبب كثرة المحاولات الفاشلة. '
+          'حاول بعد $minutes دقيقة',
+      statusCode: 429,
+    );
+  }
+
+  /// يسجل محاولة فاشلة ويقفل الحساب عند الوصول للحد.
+  /// يرجع true إذا هاي المحاولة هي اللي سببت القفل.
+  bool _registerFailedAttempt(String key) {
+    final state = _failedLogins.putIfAbsent(key, _FailedLoginState.new);
+    state.count++;
+
+    if (state.count >= maxFailedAttempts) {
+      state.lockedUntil = DateTime.now().add(lockoutDuration);
+      stderr.writeln(
+        'تحذير: تم قفل اسم المستخدم "$key" مؤقتاً بعد $maxFailedAttempts محاولات فاشلة',
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /// يكتب محاولة الدخول الفاشلة بسجل الحركات حتى يشوفها المدير.
+  ///
+  /// [userId] يكون null إذا اسم المستخدم غير موجود أصلاً.
+  /// فشل الكتابة بالسجل ما لازم يغيّر رد الدخول (401 يبقى 401)،
+  /// فنطبع الخطأ بس وما نرميه.
+  Future<void> _logFailedLogin({
+    required String attemptedUsername,
+    required String? userId,
+    required String reason,
+    required bool lockedNow,
+  }) async {
+    // نقص الاسم حتى ما يقدر أحد يملي السجل بنصوص طويلة جداً.
+    final name = attemptedUsername.trim();
+    final safeName = name.length > 100 ? '${name.substring(0, 100)}…' : name;
+
+    try {
+      await _auditLogger.log(
+        _database.connection,
+        userId: userId,
+        action: 'LOGIN_FAILED',
+        tableName: 'users',
+        recordId: userId,
+        description: 'محاولة دخول فاشلة باسم "$safeName": $reason',
+      );
+
+      if (lockedNow) {
+        await _auditLogger.log(
+          _database.connection,
+          userId: userId,
+          action: 'ACCOUNT_LOCKED',
+          tableName: 'users',
+          recordId: userId,
+          description:
+              'قفل اسم المستخدم "$safeName" لمدة ${lockoutDuration.inMinutes} '
+              'دقيقة بعد $maxFailedAttempts محاولات فاشلة',
+        );
+      }
+    } catch (error) {
+      stderr.writeln('تعذر تسجيل محاولة الدخول الفاشلة: $error');
+    }
+  }
 
   /// ينشئ المستخدم الإداري الافتراضي إذا كانت قاعدة البيانات فارغة.
   Future<void> ensureAdminUserExists() async {
@@ -88,6 +183,9 @@ role: admin
     required String username,
     required String password,
   }) async {
+    final lockoutKey = username.trim().toLowerCase();
+    _ensureNotLockedOut(lockoutKey);
+
     final result = await _database.connection.execute(
       Sql.named('''
         SELECT
@@ -105,7 +203,15 @@ role: admin
       parameters: {'username': username},
     );
 
+    // نحسب المحاولة فاشلة سواء كان المستخدم غير موجود أو كلمة المرور خاطئة،
+    // ونرجع نفس الرسالة في الحالتين حتى لا يعرف المهاجم أي الأسماء موجودة.
     if (result.isEmpty) {
+      await _logFailedLogin(
+        attemptedUsername: username,
+        userId: null,
+        reason: 'اسم مستخدم غير موجود',
+        lockedNow: _registerFailedAttempt(lockoutKey),
+      );
       throw const ApiException(
         message: 'اسم المستخدم أو كلمة المرور غير صحيحة',
         statusCode: 401,
@@ -114,45 +220,40 @@ role: admin
 
     final user = User.fromMap(result.first.toColumnMap());
 
-    if (!user.isActive) {
-      throw const ApiException(message: 'هذا الحساب غير فعال', statusCode: 403);
-    }
-
     if (!verifyPassword(password, user.passwordHash)) {
+      await _logFailedLogin(
+        attemptedUsername: username,
+        userId: user.id,
+        reason: 'كلمة مرور خاطئة',
+        lockedNow: _registerFailedAttempt(lockoutKey),
+      );
       throw const ApiException(
         message: 'اسم المستخدم أو كلمة المرور غير صحيحة',
         statusCode: 401,
       );
     }
 
+    // نفحص التفعيل بعد كلمة المرور حتى لا نكشف حالة الحساب لمن لا يعرفها.
+    if (!user.isActive) {
+      await _logFailedLogin(
+        attemptedUsername: username,
+        userId: user.id,
+        reason: 'الحساب غير فعال',
+        lockedNow: false,
+      );
+      throw const ApiException(message: 'هذا الحساب غير فعال', statusCode: 403);
+    }
+
+    _failedLogins.remove(lockoutKey);
     final token = _generateToken(user);
 
-    await _database.connection.execute(
-      Sql.named('''
-        INSERT INTO audit_logs (
-          id,
-          user_id,
-          action,
-          table_name,
-          record_id,
-          description
-        ) VALUES (
-          @id,
-          @user_id,
-          @action,
-          @table_name,
-          @record_id,
-          @description
-        )
-        '''),
-      parameters: {
-        'id': _uuid.v4(),
-        'user_id': user.id,
-        'action': 'LOGIN',
-        'table_name': 'users',
-        'record_id': user.id,
-        'description': 'تسجيل دخول المستخدم ${user.username}',
-      },
+    await _auditLogger.log(
+      _database.connection,
+      userId: user.id,
+      action: 'LOGIN',
+      tableName: 'users',
+      recordId: user.id,
+      description: 'تسجيل دخول المستخدم ${user.username}',
     );
 
     return {'token': token, 'user': user.toSafeJson()};
@@ -190,7 +291,7 @@ role: admin
     if (!verifyPassword(currentPassword, user.passwordHash)) {
       throw const ApiException(
         message: 'كلمة المرور الحالية غير صحيحة',
-        statusCode: 401,
+        statusCode: 400,
       );
     }
 
@@ -205,32 +306,13 @@ role: admin
       parameters: {'id': userId, 'password_hash': newPasswordHash},
     );
 
-    await _database.connection.execute(
-      Sql.named('''
-        INSERT INTO audit_logs (
-          id,
-          user_id,
-          action,
-          table_name,
-          record_id,
-          description
-        ) VALUES (
-          @id,
-          @user_id,
-          @action,
-          @table_name,
-          @record_id,
-          @description
-        )
-        '''),
-      parameters: {
-        'id': _uuid.v4(),
-        'user_id': user.id,
-        'action': 'CHANGE_PASSWORD',
-        'table_name': 'users',
-        'record_id': user.id,
-        'description': 'تغيير كلمة مرور المستخدم ${user.username}',
-      },
+    await _auditLogger.log(
+      _database.connection,
+      userId: user.id,
+      action: 'CHANGE_PASSWORD',
+      tableName: 'users',
+      recordId: user.id,
+      description: 'تغيير كلمة مرور المستخدم ${user.username}',
     );
   }
 
@@ -265,16 +347,10 @@ role: admin
       'role': user.role,
     });
 
-    return jwt.sign(SecretKey(_jwtSecret), expiresIn: const Duration(days: 7));
-  }
-
-  /// يرجع السر المستخدم في التوقيع.
-  String get _jwtSecret {
-    final secret = AppEnvironment.get('JWT_SECRET')?.trim();
-    if (secret != null && secret.isNotEmpty) {
-      return secret;
-    }
-    return 'super-secret-key';
+    return jwt.sign(
+      SecretKey(AppEnvironment.jwtSecret),
+      expiresIn: const Duration(days: 7),
+    );
   }
 
   /// يقرأ متغير بيئة ويعيد fallback إذا لزم الأمر.
@@ -309,4 +385,10 @@ role: admin
     chars.shuffle(random);
     return chars.join();
   }
+}
+
+/// حالة المحاولات الفاشلة لاسم مستخدم واحد.
+class _FailedLoginState {
+  int count = 0;
+  DateTime? lockedUntil;
 }

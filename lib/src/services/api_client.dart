@@ -109,9 +109,21 @@ class ApiClient {
   /// يفك JSON ويتأكد من رسائل الخطأ.
   Map<String, dynamic> decodeResponse(http.Response response) {
     final bodyText = response.body.trim();
-    final body = bodyText.isEmpty
-        ? <String, dynamic>{}
-        : jsonDecode(bodyText) as Map<String, dynamic>;
+    Map<String, dynamic> body;
+    try {
+      final decoded = bodyText.isEmpty ? null : jsonDecode(bodyText);
+      body = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    } on FormatException {
+      // الخادم رد بنص عادي وليس JSON. أشهر حالة: "Route not found" من نسخة
+      // خادم قديمة لا تعرف هذا المسار. بدون هذا الفحص يظهر للمستخدم
+      // "خطأ غير معروف" ولا يعرف أن الحل هو تحديث الخادم.
+      notifyIfUnauthorized(response);
+      throw ApiClientException(
+        response.statusCode == 404
+            ? 'الخادم لا يدعم هذه الميزة. يبدو أن نسخة الخادم قديمة: حدّثها ثم أعد تشغيلها.'
+            : 'رد غير متوقع من الخادم (${response.statusCode})',
+      );
+    }
 
     if (response.statusCode >= 200 &&
         response.statusCode < 300 &&
@@ -120,7 +132,36 @@ class ApiClient {
     }
 
     final message = body['message']?.toString() ?? 'حدث خطأ غير معروف';
+    notifyIfUnauthorized(response);
     throw ApiClientException(message);
+  }
+
+  /// يستدعى عند رفض الخادم لتوكن الجلسة (401 على طلب يحمل توكن).
+  /// يضبطه التطبيق لتسجيل الخروج تلقائياً والعودة لشاشة الدخول.
+  static void Function()? onSessionExpired;
+
+  /// مسارات ترجع 401 لأسباب لا تعني انتهاء الجلسة (مثل كلمة المرور الحالية الخاطئة).
+  static const _nonSessionAuthPaths = {'/users/me/change-password'};
+
+  /// يفحص الاستجابة ويبلغ التطبيق إذا انتهت صلاحية الجلسة.
+  static void notifyIfUnauthorized(http.Response response) {
+    if (response.statusCode != 401) {
+      return;
+    }
+
+    final request = response.request;
+    if (request == null) {
+      return;
+    }
+
+    final hasToken = request.headers.keys.any(
+      (key) => key.toLowerCase() == 'authorization',
+    );
+    if (!hasToken || _nonSessionAuthPaths.contains(request.url.path)) {
+      return;
+    }
+
+    onSessionExpired?.call();
   }
 }
 

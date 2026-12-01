@@ -8,7 +8,11 @@ class PaginatedJournals {
     required this.pageSize,
     required this.total,
     required this.totalPages,
+    this.totalAmount = 0,
   });
+
+  /// مجموع مبالغ كل النتائج المطابقة (وليس الصفحة الحالية فقط).
+  final double totalAmount;
 
   final List<JournalModel> items;
   final int page;
@@ -20,6 +24,7 @@ class PaginatedJournals {
   factory PaginatedJournals.fromJson(Map<String, dynamic> json) {
     final itemsJson = json['items'];
     final pagination = json['pagination'];
+    final summary = json['summary'];
 
     return PaginatedJournals(
       items: itemsJson is List
@@ -30,6 +35,8 @@ class PaginatedJournals {
       total: int.tryParse(pagination?['total']?.toString() ?? '') ?? 0,
       totalPages:
           int.tryParse(pagination?['totalPages']?.toString() ?? '') ?? 0,
+      totalAmount:
+          double.tryParse(summary?['totalAmount']?.toString() ?? '') ?? 0,
     );
   }
 }

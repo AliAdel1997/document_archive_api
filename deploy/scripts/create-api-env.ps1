@@ -42,6 +42,8 @@ LICENSE_ENFORCEMENT=$($LicenseEnforcement.ToString().ToLower())
 ADMIN_USERNAME=$AdminUsername
 ADMIN_PASSWORD=$AdminPassword
 ADMIN_FULL_NAME=$AdminFullName
+MAX_UPLOAD_MB=25
+MAX_UPLOAD_TOTAL_MB=100
 "@
 
 Set-Content -Path $envPath -Value $content -Encoding UTF8

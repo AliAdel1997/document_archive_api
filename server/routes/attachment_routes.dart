@@ -77,12 +77,15 @@ class AttachmentRoutes {
     ) async {
       try {
         final fileData = await _attachmentService.getAttachmentForDownload(id);
-        final bytes = await fileData.file.readAsBytes();
+        final fileLength = await fileData.file.length();
 
+        // openRead يرسل الملف قطعة قطعة من القرص بدلاً من تحميله كاملاً
+        // في الذاكرة، فتنزيل ملف 100MB لا يستهلك 100MB من RAM.
         return Response.ok(
-          bytes,
+          fileData.file.openRead(),
           headers: {
             'content-type': fileData.fileType,
+            'content-length': fileLength.toString(),
             'content-disposition': _buildContentDisposition(fileData.fileName),
           },
         );

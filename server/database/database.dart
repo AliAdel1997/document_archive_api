@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:postgres/postgres.dart';
 
 import '../utils/app_environment.dart';
@@ -57,7 +58,9 @@ class Database {
 
   /// يقرأ ملف SQL ويشغل الأوامر بالتسلسل.
   Future<void> _runSchema() async {
-    final schemaFile = File('database/schema.sql');
+    final schemaFile = File(
+      AppEnvironment.resolvePath(p.join('database', 'schema.sql')),
+    );
 
     if (!await schemaFile.exists()) {
       throw Exception('Schema file not found: ${schemaFile.path}');

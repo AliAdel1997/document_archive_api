@@ -1,6 +1,12 @@
 /// هذا الملف يحتوي على تحقق بسيط للمدخلات القادمة من الـ API.
 class Validators {
-  static const Set<String> allowedDocumentTypes = {'مستند صرف', 'مستند قيد'};
+  /// نوع المستند الذي يحمل بيانات صك. ثابت واحد بدل تكرار النص العربي:
+  /// خطأ إملائي في نسخة واحدة كان سيكسر المقارنة بصمت.
+  static const String paymentDocumentType = 'مستند صرف';
+  static const Set<String> allowedDocumentTypes = {
+    paymentDocumentType,
+    'مستند قيد',
+  };
   static const Set<String> allowedUserRoles = {
     'admin',
     'accountant',
@@ -26,6 +32,13 @@ class Validators {
   }
 
   /// يتحقق من بيانات اليومية قبل الإنشاء أو التحديث.
+  static final _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  /// يتحقق إن النص معرّف UUID صالح.
+  static bool isUuid(String value) => _uuidPattern.hasMatch(value);
+
   static List<String> validateJournalBody(Map<String, dynamic> body) {
     final errors = <String>[];
 
@@ -78,6 +91,35 @@ class Validators {
       errors.add('amount مطلوب');
     } else if (amount <= 0) {
       errors.add('amount يجب أن يكون أكبر من صفر');
+    }
+
+    // بيانات الصك: لمستند الصرف فقط، اختيارية، لكن الرقم والتاريخ معاً أو لا شيء.
+    if (documentType == paymentDocumentType) {
+      final chequeNumber = body['chequeNumber']?.toString().trim() ?? '';
+      final chequeDate = body['chequeDate']?.toString().trim() ?? '';
+
+      if (chequeNumber.length > 100) {
+        errors.add('رقم الصك يجب ألا يتجاوز 100 حرف');
+      }
+      if (chequeDate.isNotEmpty &&
+          (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(chequeDate) ||
+              DateTime.tryParse(chequeDate) == null)) {
+        errors.add('تاريخ الصك غير صالح');
+      }
+      if (chequeNumber.isNotEmpty && chequeDate.isEmpty) {
+        errors.add('تاريخ الصك مطلوب عند إدخال رقم الصك');
+      }
+      if (chequeDate.isNotEmpty && chequeNumber.isEmpty) {
+        errors.add('رقم الصك مطلوب عند إدخال تاريخ الصك');
+      }
+    }
+
+    // الحقلان اختياريان، لكن إن أُرسلا يجب أن يكونا معرّفاً صالحاً.
+    for (final key in ['classificationId', 'bankId']) {
+      final value = body[key]?.toString().trim() ?? '';
+      if (value.isNotEmpty && !_uuidPattern.hasMatch(value)) {
+        errors.add('$key غير صالح');
+      }
     }
 
     return errors;

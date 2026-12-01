@@ -201,7 +201,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       _obscurePassword = !_obscurePassword;
                     });
                   },
-                  tooltip: _obscurePassword ? 'إظهار كلمة المرور' : 'إخفاء كلمة المرور',
+                  tooltip: _obscurePassword
+                      ? 'إظهار كلمة المرور'
+                      : 'إخفاء كلمة المرور',
                   icon: Icon(
                     _obscurePassword
                         ? Icons.visibility_outlined
@@ -403,6 +405,13 @@ class _LoginScreenState extends State<LoginScreen> {
   /// يحسن رسالة الخطأ حسب الرابط الحالي حتى تكون أوضح للمستخدم.
   String _friendlyLoginMessage(String message) {
     final baseUrl = _baseUrlController.text.trim();
+
+    final mobileWarning = ConnectionSettingsService.mobileLocalhostWarning(
+      widget.connectionSettingsService.normalizeBaseUrl(baseUrl),
+    );
+    if (mobileWarning != null) {
+      return mobileWarning;
+    }
 
     if (baseUrl.contains(':3000')) {
       return 'أنت تستخدم المنفذ 3000، بينما خادم هذا المشروع يعمل على 8081.';

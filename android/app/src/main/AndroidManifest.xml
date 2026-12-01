@@ -1,8 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- الاتصال بخادم الأرشفة على الشبكة. بدونه نسخة release ما تگدر تتصل. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+
+    <!-- usesCleartextTraffic: الخادم يشتغل على http داخل الشبكة المحلية،
+         وأندرويد 9+ يمنع http افتراضياً. -->
     <application
-        android:label="document_archive_api"
+        android:label="أرشفة المستندات"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"

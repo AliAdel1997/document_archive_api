@@ -10,16 +10,32 @@ import 'package:uuid/uuid.dart';
 
 import '../database/database.dart';
 import '../models/attachment.dart';
+import '../utils/app_environment.dart';
 import '../utils/response_helper.dart';
+import 'audit_logger.dart';
 
 /// هذا الملف يحتوي على منطق رفع المرفقات وقراءتها وحذفها.
 class AttachmentService {
-  AttachmentService({Database? database, Uuid? uuid})
+  AttachmentService({Database? database, Uuid? uuid, AuditLogger? auditLogger})
     : _database = database ?? Database.instance,
-      _uuid = uuid ?? const Uuid();
+      _uuid = uuid ?? const Uuid(),
+      _auditLogger = auditLogger ?? const AuditLogger();
 
   final Database _database;
   final Uuid _uuid;
+  final AuditLogger _auditLogger;
+
+  static const int _bytesPerMb = 1024 * 1024;
+
+  /// الحد الأقصى لحجم الملف الواحد (MAX_UPLOAD_MB في .env، الافتراضي 25).
+  static int get _maxFileBytes =>
+      AppEnvironment.getPositiveInt('MAX_UPLOAD_MB', fallback: 25) *
+      _bytesPerMb;
+
+  /// الحد الأقصى لمجموع الملفات في طلب واحد (MAX_UPLOAD_TOTAL_MB، الافتراضي 100).
+  static int get _maxRequestBytes =>
+      AppEnvironment.getPositiveInt('MAX_UPLOAD_TOTAL_MB', fallback: 100) *
+      _bytesPerMb;
 
   /// يرفع ملف واحد أو أكثر ويرجع تفاصيل الملفات المخزنة.
   Future<List<Map<String, dynamic>>> uploadAttachments(
@@ -51,6 +67,7 @@ class AttachmentService {
     }
 
     final pendingUploads = <_PendingUpload>[];
+    var totalBytes = 0;
 
     final parts = MimeMultipartTransformer(boundary).bind(request.read());
     await for (final part in parts) {
@@ -74,9 +91,30 @@ class AttachmentService {
         );
       }
 
+      // نعدّ البايتات أثناء وصولها ونتوقف فور تجاوز الحد،
+      // بدلاً من قراءة الملف كاملاً ثم فحص حجمه (قد يكون 2GB ويملأ الذاكرة).
       final bytesBuilder = BytesBuilder(copy: false);
       await for (final chunk in part) {
         bytesBuilder.add(chunk);
+        totalBytes += chunk.length;
+
+        if (bytesBuilder.length > _maxFileBytes) {
+          throw ApiException(
+            message:
+                'حجم الملف "${originalFileName.trim()}" يتجاوز الحد المسموح '
+                '(${_maxFileBytes ~/ _bytesPerMb} ميغابايت)',
+            statusCode: 413,
+          );
+        }
+
+        if (totalBytes > _maxRequestBytes) {
+          throw ApiException(
+            message:
+                'مجموع حجم الملفات يتجاوز الحد المسموح '
+                '(${_maxRequestBytes ~/ _bytesPerMb} ميغابايت في الطلب الواحد)',
+            statusCode: 413,
+          );
+        }
       }
 
       pendingUploads.add(
@@ -95,7 +133,9 @@ class AttachmentService {
       );
     }
 
-    final uploadsDirectory = Directory(p.join('uploads', journalId));
+    final uploadsDirectory = Directory(
+      AppEnvironment.resolvePath(p.join('uploads', journalId)),
+    );
     await uploadsDirectory.create(recursive: true);
 
     final preparedUploads = pendingUploads.map((upload) {
@@ -105,12 +145,7 @@ class AttachmentService {
           '${DateTime.now().millisecondsSinceEpoch}_'
           '${_uuid.v4()}$extension';
       final relativePath = p.posix.join('uploads', journalId, storedFileName);
-      final absolutePath = p.join(
-        Directory.current.path,
-        'uploads',
-        journalId,
-        storedFileName,
-      );
+      final absolutePath = AppEnvironment.resolvePath(relativePath);
 
       return _PreparedUpload(
         id: attachmentId,
@@ -167,7 +202,7 @@ class AttachmentService {
             },
           );
 
-          await _insertAuditLog(
+          await _auditLogger.log(
             session,
             userId: userId,
             action: 'UPLOAD_ATTACHMENT',
@@ -240,16 +275,18 @@ class AttachmentService {
     final result = await _database.connection.execute(
       Sql.named('''
         SELECT
-          id,
-          journal_id,
-          file_name,
-          file_path,
-          file_type,
-          file_size,
-          uploaded_at,
-          uploaded_by
-        FROM attachments
-        WHERE id = @id
+          a.id,
+          a.journal_id,
+          a.file_name,
+          a.file_path,
+          a.file_type,
+          a.file_size,
+          a.uploaded_at,
+          a.uploaded_by
+        FROM attachments a
+        INNER JOIN journals j ON j.id = a.journal_id
+        WHERE a.id = @id
+          AND j.deleted_at IS NULL
         LIMIT 1
         '''),
       parameters: {'id': attachmentId},
@@ -260,7 +297,7 @@ class AttachmentService {
     }
 
     final attachment = Attachment.fromMap(result.first.toColumnMap());
-    final file = File(p.join(Directory.current.path, attachment.filePath));
+    final file = File(AppEnvironment.resolvePath(attachment.filePath));
 
     if (!await file.exists()) {
       throw const ApiException(
@@ -284,11 +321,13 @@ class AttachmentService {
       final result = await session.execute(
         Sql.named('''
           SELECT
-            id,
-            file_name,
-            file_path
-          FROM attachments
-          WHERE id = @id
+            a.id,
+            a.file_name,
+            a.file_path
+          FROM attachments a
+          INNER JOIN journals j ON j.id = a.journal_id
+          WHERE a.id = @id
+            AND j.deleted_at IS NULL
           LIMIT 1
           '''),
         parameters: {'id': attachmentId},
@@ -306,7 +345,7 @@ class AttachmentService {
         parameters: {'id': attachmentId},
       );
 
-      await _insertAuditLog(
+      await _auditLogger.log(
         session,
         userId: userId,
         action: 'DELETE_ATTACHMENT',
@@ -316,7 +355,7 @@ class AttachmentService {
       );
     });
 
-    final file = File(p.join(Directory.current.path, filePath));
+    final file = File(AppEnvironment.resolvePath(filePath));
     if (await file.exists()) {
       await file.delete();
     }
@@ -325,7 +364,13 @@ class AttachmentService {
   /// يتأكد أن اليومية موجودة قبل التعامل مع مرفقاتها.
   Future<void> _ensureJournalExists(String journalId) async {
     final result = await _database.connection.execute(
-      Sql.named('SELECT id FROM journals WHERE id = @id LIMIT 1'),
+      Sql.named('''
+        SELECT id
+        FROM journals
+        WHERE id = @id
+          AND deleted_at IS NULL
+        LIMIT 1
+        '''),
       parameters: {'id': journalId},
     );
 
@@ -408,44 +453,6 @@ class AttachmentService {
       default:
         return 'application/octet-stream';
     }
-  }
-
-  /// يسجل عمليات المرفقات داخل audit_logs.
-  Future<void> _insertAuditLog(
-    Session session, {
-    required String userId,
-    required String action,
-    required String tableName,
-    required String recordId,
-    required String description,
-  }) async {
-    await session.execute(
-      Sql.named('''
-        INSERT INTO audit_logs (
-          id,
-          user_id,
-          action,
-          table_name,
-          record_id,
-          description
-        ) VALUES (
-          @id,
-          @user_id,
-          @action,
-          @table_name,
-          @record_id,
-          @description
-        )
-        '''),
-      parameters: {
-        'id': _uuid.v4(),
-        'user_id': userId,
-        'action': action,
-        'table_name': tableName,
-        'record_id': recordId,
-        'description': description,
-      },
-    );
   }
 }
 

@@ -23,6 +23,10 @@ class ConnectionSettingsScreen extends StatefulWidget {
 }
 
 class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
+  static const _mobileNote =
+      '\n\nمن الهاتف أو التابلت: اكتب عنوان IP للحاسبة اللي عليها الخادم، '
+      'وخلي الجهازين على نفس شبكة الواي فاي.';
+
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _baseUrlController;
 
@@ -70,9 +74,10 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
                       const SizedBox(height: 20),
                       TextFormField(
                         controller: _baseUrlController,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'رابط الخادم',
-                          hintText: 'http://localhost:8081',
+                          hintText: ConnectionSettingsService.exampleBaseUrl,
+                          errorMaxLines: 3,
                         ),
                         validator: (value) {
                           if (value == null || value.trim().isEmpty) {
@@ -83,10 +88,14 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
                           if (!text.contains('.') &&
                               !text.contains('localhost') &&
                               !text.startsWith('http')) {
-                            return 'اكتب الرابط بصيغة مثل http://localhost:8081';
+                            return 'اكتب الرابط بصيغة مثل ${ConnectionSettingsService.exampleBaseUrl}';
                           }
 
-                          return null;
+                          return ConnectionSettingsService.mobileLocalhostWarning(
+                            widget.connectionSettingsService.normalizeBaseUrl(
+                              text,
+                            ),
+                          );
                         },
                       ),
                       const SizedBox(height: 12),
@@ -96,9 +105,10 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
                           color: const Color(0xFFF3F8F7),
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: const Text(
-                          'يفضل استخدام المنفذ 8081 لهذا المشروع. إذا غيرت الخادم أثناء تسجيل الدخول الحالي، قد تحتاج تسجيل خروج ثم دخول من جديد.',
-                          style: TextStyle(
+                        child: Text(
+                          'يفضل استخدام المنفذ 8081 لهذا المشروع. إذا غيرت الخادم أثناء تسجيل الدخول الحالي، قد تحتاج تسجيل خروج ثم دخول من جديد.'
+                          '${ConnectionSettingsService.isMobileDevice ? _mobileNote : ''}',
+                          style: const TextStyle(
                             color: Color(0xFF30524C),
                             fontSize: 13,
                           ),
@@ -120,9 +130,7 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
                                     )
                                   : const Icon(Icons.wifi_tethering_outlined),
                               label: Text(
-                                _isChecking
-                                    ? 'جاري الفحص...'
-                                    : 'فحص الاتصال',
+                                _isChecking ? 'جاري الفحص...' : 'فحص الاتصال',
                               ),
                             ),
                           ),

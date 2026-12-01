@@ -359,9 +359,7 @@ class _AttachmentPreviewScreenState extends State<AttachmentPreviewScreen> {
       pw.Page(
         pageFormat: pdf_lib.PdfPageFormat.a4,
         build: (context) {
-          return pw.Center(
-            child: pw.Image(image, fit: pw.BoxFit.contain),
-          );
+          return pw.Center(child: pw.Image(image, fit: pw.BoxFit.contain));
         },
       ),
     );

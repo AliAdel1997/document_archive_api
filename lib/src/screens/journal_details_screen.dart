@@ -6,8 +6,12 @@ import '../models/attachment_model.dart';
 import '../models/journal_model.dart';
 import '../models/user_session.dart';
 import '../services/api_client.dart';
+import '../services/document_scan_service.dart';
 import '../services/journal_api_service.dart';
+import '../utils/arabic_months.dart';
+import '../widgets/audit_log_widgets.dart';
 import 'attachment_preview_screen.dart';
+import 'scan_batch_screen.dart';
 
 /// هذه الشاشة تعرض تفاصيل اليومية مع المرفقات.
 class JournalDetailsScreen extends StatefulWidget {
@@ -16,11 +20,15 @@ class JournalDetailsScreen extends StatefulWidget {
     required this.session,
     required this.journalId,
     required this.journalApiService,
+    this.documentScanService = const DocumentScanService(),
   });
 
   final UserSession session;
   final String journalId;
   final JournalApiService journalApiService;
+
+  /// تصوير المستندات بالكامرة (بالهاتف والتابلت بس).
+  final DocumentScanService documentScanService;
 
   @override
   State<JournalDetailsScreen> createState() => _JournalDetailsScreenState();
@@ -45,6 +53,22 @@ class _JournalDetailsScreenState extends State<JournalDetailsScreen> {
       appBar: AppBar(
         title: const Text('تفاصيل اليومية'),
         backgroundColor: Colors.transparent,
+        actions: [
+          // // سجل العمليات متاح للمدير بس (نفس صلاحية الـ API).
+          // if (widget.session.user.role == 'admin')
+          //   IconButton(
+          //     tooltip: 'سجل التعديلات',
+          //     icon: const Icon(Icons.manage_history_outlined),
+          //     onPressed: () => showRecordHistoryDialog(
+          //       context,
+          //       session: widget.session,
+          //       recordId: widget.journalId,
+          //       title: _journal == null
+          //           ? 'سجل التعديلات'
+          //           : 'سجل تعديلات اليومية رقم ${_journal!.journalNumber}',
+          //     ),
+          //   ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -69,7 +93,7 @@ class _JournalDetailsScreenState extends State<JournalDetailsScreen> {
                         ),
                         _DetailChip(
                           label: 'الشهر',
-                          value: '${_journal!.month}',
+                          value: ArabicMonths.name(_journal!.month),
                         ),
                         _DetailChip(
                           label: 'رقم اليومية',
@@ -84,9 +108,9 @@ class _JournalDetailsScreenState extends State<JournalDetailsScreen> {
                           value: _journal!.documentNumber,
                         ),
                         _DetailChip(
-  label: 'عنوان المستند',
-  value: _journal!.documentTitle,
-),
+                          label: 'عنوان المستند',
+                          value: _journal!.documentTitle,
+                        ),
                         _DetailChip(
                           label: 'تاريخ المستند',
                           value: _journal!.documentDate,
@@ -94,6 +118,31 @@ class _JournalDetailsScreenState extends State<JournalDetailsScreen> {
                         _DetailChip(
                           label: 'المبلغ',
                           value: _journal!.amount.toStringAsFixed(2),
+                        ),
+                        _DetailChip(
+                          label: 'التبويب',
+                          value: _journal!.classificationLabel.isEmpty
+                              ? '—'
+                              : _journal!.classificationLabel,
+                        ),
+                        if (_journal!.isPayment) ...[
+                          _DetailChip(
+                            label: 'رقم الصك',
+                            value: _journal!.hasCheque
+                                ? _journal!.chequeNumber
+                                : 'نقداً / بدون صك',
+                          ),
+                          if (_journal!.hasCheque)
+                            _DetailChip(
+                              label: 'تاريخ الصك',
+                              value: _journal!.chequeDate,
+                            ),
+                        ],
+                        _DetailChip(
+                          label: 'المصرف',
+                          value: _journal!.bankLabel.isEmpty
+                              ? '—'
+                              : _journal!.bankLabel,
                         ),
                       ],
                     ),
@@ -111,7 +160,7 @@ class _JournalDetailsScreenState extends State<JournalDetailsScreen> {
                   _SectionCard(
                     title: 'المرفقات',
                     action: FilledButton.tonalIcon(
-                      onPressed: _isUploading ? null : _pickAndUploadFiles,
+                      onPressed: _isUploading ? null : _addAttachment,
                       icon: _isUploading
                           ? const SizedBox(
                               width: 16,
@@ -182,6 +231,69 @@ class _JournalDetailsScreenState extends State<JournalDetailsScreen> {
     }
   }
 
+  /// بالهاتف يخير المستخدم بين تصوير مستند أو اختيار ملف، وبالحاسبة
+  /// يفتح اختيار الملفات مباشرة.
+  Future<void> _addAttachment() async {
+    if (!widget.documentScanService.isSupported) {
+      await _pickAndUploadFiles();
+      return;
+    }
+
+    final choice = await showModalBottomSheet<_AttachmentSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.document_scanner_outlined),
+              title: const Text('تصوير مستند'),
+              subtitle: const Text(
+                'سكان بالكامرة، وكل صفحات الدفعة تنحفظ PDF واحد',
+              ),
+              onTap: () =>
+                  Navigator.of(sheetContext).pop(_AttachmentSource.scan),
+            ),
+            ListTile(
+              leading: const Icon(Icons.attach_file_outlined),
+              title: const Text('اختيار ملفات'),
+              subtitle: const Text('من الهاتف: PDF أو صور أو مستندات'),
+              onTap: () =>
+                  Navigator.of(sheetContext).pop(_AttachmentSource.files),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+
+    switch (choice) {
+      case _AttachmentSource.scan:
+        await _scanAndUpload();
+      case _AttachmentSource.files:
+        await _pickAndUploadFiles();
+      case null:
+        return;
+    }
+  }
+
+  /// يفتح دفعة مسح، وبعد الحفظ يرفع الـ PDF مباشرة.
+  Future<void> _scanAndUpload() async {
+    final result = await Navigator.of(context).push<ScanBatchResult>(
+      MaterialPageRoute(
+        builder: (_) =>
+            ScanBatchScreen(scanService: widget.documentScanService),
+      ),
+    );
+
+    if (result == null) {
+      return;
+    }
+
+    await _uploadFiles([result.file]);
+  }
+
   /// يفتح اختيار ملفات ثم يرسلها للـ API.
   Future<void> _pickAndUploadFiles() async {
     final result = await FilePicker.platform.pickFiles(
@@ -223,6 +335,15 @@ class _JournalDetailsScreenState extends State<JournalDetailsScreen> {
 
     if (files.isEmpty) {
       _showMessage('تعذر قراءة الملفات المختارة');
+      return;
+    }
+
+    await _uploadFiles(files);
+  }
+
+  /// يرسل الملفات للـ API ويحدث التفاصيل.
+  Future<void> _uploadFiles(List<SelectedUploadFile> files) async {
+    if (!mounted) {
       return;
     }
 
@@ -564,3 +685,6 @@ class _ErrorView extends StatelessWidget {
     );
   }
 }
+
+/// مصدر المرفق اللي اختاره المستخدم بالهاتف.
+enum _AttachmentSource { scan, files }

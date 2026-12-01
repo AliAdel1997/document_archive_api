@@ -15,8 +15,52 @@ class JournalModel {
     required this.details,
     required this.createdAt,
     required this.createdBy,
+    required this.deletedAt,
+    required this.deletedBy,
     required this.attachments,
-  });
+    int? attachmentsCount,
+    this.classificationId,
+    this.classificationCode = '',
+    this.classificationName = '',
+    this.bankId,
+    this.bankCode = '',
+    this.bankName = '',
+    this.chequeNumber = '',
+    this.chequeDate = '',
+  }) : attachmentsCount = attachmentsCount ?? attachments.length;
+
+  /// التبويب والمصرف (اختياريان). null = بدون.
+  final String? classificationId;
+  final String classificationCode;
+  final String classificationName;
+  final String? bankId;
+  final String bankCode;
+  final String bankName;
+
+  String get classificationLabel => classificationName.isEmpty
+      ? ''
+      : (classificationCode.isEmpty
+            ? classificationName
+            : '$classificationCode - $classificationName');
+
+  String get bankLabel => bankName;
+
+  /// نوع المستند الذي يحمل بيانات صك (يطابق الثابت في الخادم).
+  static const String paymentType = 'مستند صرف';
+
+  bool get isPayment => documentType == paymentType;
+
+  /// بيانات الصك (لمستند الصرف فقط). نص فارغ = لا يوجد صك.
+  final String chequeNumber;
+  final String chequeDate;
+
+  bool get hasCheque => chequeNumber.isNotEmpty;
+
+  /// قيمة حارسة لـ copyWith: تفرّق بين "لم يُمرَّر" و"مُرِّر null".
+  static const Object _unset = Object();
+
+  /// عدد المرفقات. في القائمة يأتي من الخادم كرقم بدون تحميل المرفقات نفسها.
+  final int attachmentsCount;
 
   final String id;
   final int fiscalYear;
@@ -30,6 +74,8 @@ class JournalModel {
   final String details;
   final String createdAt;
   final String createdBy;
+  final String deletedAt;
+  final String deletedBy;
   final List<AttachmentModel> attachments;
 
   /// يبني اليومية من JSON.
@@ -49,12 +95,30 @@ class JournalModel {
       details: json['details']?.toString() ?? '',
       createdAt: json['createdAt']?.toString() ?? '',
       createdBy: json['createdBy']?.toString() ?? '',
+      deletedAt: json['deletedAt']?.toString() ?? '',
+      deletedBy: json['deletedBy']?.toString() ?? '',
       attachments: attachmentsJson is List
           ? attachmentsJson
                 .map((item) => AttachmentModel.fromJson(item))
                 .toList()
           : <AttachmentModel>[],
+      attachmentsCount: int.tryParse(
+        json['attachmentsCount']?.toString() ?? '',
+      ),
+      classificationId: _nullIfEmpty(json['classificationId']),
+      classificationCode: json['classificationCode']?.toString() ?? '',
+      classificationName: json['classificationName']?.toString() ?? '',
+      bankId: _nullIfEmpty(json['bankId']),
+      bankCode: json['bankCode']?.toString() ?? '',
+      bankName: json['bankName']?.toString() ?? '',
+      chequeNumber: json['chequeNumber']?.toString() ?? '',
+      chequeDate: json['chequeDate']?.toString() ?? '',
     );
+  }
+
+  static String? _nullIfEmpty(dynamic value) {
+    final text = value?.toString() ?? '';
+    return text.isEmpty ? null : text;
   }
 
   /// يرجع body جاهز لإنشاء أو تحديث اليومية.
@@ -69,6 +133,11 @@ class JournalModel {
       'documentDate': documentDate,
       'amount': amount,
       'details': details,
+      'classificationId': classificationId,
+      'bankId': bankId,
+      // لغير الصرف نرسل فارغاً؛ والخادم يمسحها على أي حال.
+      'chequeNumber': isPayment ? chequeNumber : '',
+      'chequeDate': isPayment ? chequeDate : '',
     };
   }
 
@@ -86,13 +155,21 @@ class JournalModel {
     String? details,
     String? createdAt,
     String? createdBy,
+    String? deletedAt,
+    String? deletedBy,
     List<AttachmentModel>? attachments,
+    // Object? بدل String? مع قيمة افتراضية حارسة: بنمط "?? this.x" المعتاد
+    // لا يمكن مسح القيمة، لأن copyWith(bankId: null) سيُبقي القيمة القديمة.
+    Object? classificationId = _unset,
+    Object? bankId = _unset,
+    String? chequeNumber,
+    String? chequeDate,
   }) {
     return JournalModel(
       id: id ?? this.id,
       fiscalYear: fiscalYear ?? this.fiscalYear,
       month: month ?? this.month,
-      
+
       documentTitle: documentTitle ?? this.documentTitle,
       journalNumber: journalNumber ?? this.journalNumber,
       documentType: documentType ?? this.documentType,
@@ -102,7 +179,20 @@ class JournalModel {
       details: details ?? this.details,
       createdAt: createdAt ?? this.createdAt,
       createdBy: createdBy ?? this.createdBy,
+      deletedAt: deletedAt ?? this.deletedAt,
+      deletedBy: deletedBy ?? this.deletedBy,
       attachments: attachments ?? this.attachments,
+      attachmentsCount: attachmentsCount,
+      classificationId: identical(classificationId, _unset)
+          ? this.classificationId
+          : classificationId as String?,
+      classificationCode: classificationCode,
+      classificationName: classificationName,
+      bankId: identical(bankId, _unset) ? this.bankId : bankId as String?,
+      bankCode: bankCode,
+      bankName: bankName,
+      chequeNumber: chequeNumber ?? this.chequeNumber,
+      chequeDate: chequeDate ?? this.chequeDate,
     );
   }
 
@@ -123,6 +213,8 @@ class JournalModel {
       details: '',
       createdAt: '',
       createdBy: '',
+      deletedAt: '',
+      deletedBy: '',
       attachments: const [],
     );
   }

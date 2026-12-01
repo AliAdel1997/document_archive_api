@@ -22,7 +22,8 @@ class DownloadedAttachment {
   }
 
   /// يحدد إذا كان الملف PDF.
-  bool get isPdf => mimeType.toLowerCase().contains('pdf') || extension == '.pdf';
+  bool get isPdf =>
+      mimeType.toLowerCase().contains('pdf') || extension == '.pdf';
 
   /// يحدد إذا كان الملف صورة.
   bool get isImage =>

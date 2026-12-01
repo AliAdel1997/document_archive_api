@@ -6,13 +6,18 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../database/database.dart';
 import '../middlewares/auth_middleware.dart';
+import '../middlewares/request_context.dart';
+import '../routes/audit_log_routes.dart';
 import '../routes/attachment_routes.dart';
 import '../routes/auth_routes.dart';
 import '../routes/journal_routes.dart';
+import '../routes/lookup_routes.dart';
 import '../routes/user_routes.dart';
+import '../services/audit_log_service.dart';
 import '../services/attachment_service.dart';
 import '../services/auth_service.dart';
 import '../services/journal_service.dart';
+import '../services/lookup_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_environment.dart';
 import '../utils/response_helper.dart';
@@ -20,7 +25,8 @@ import '../utils/response_helper.dart';
 /// هذا الملف هو نقطة تشغيل الخادم وتجميع كل المسارات والـ middleware.
 Future<void> main() async {
   await AppEnvironment.load();
-  _warnIfJwtSecretIsDefault();
+  _ensureJwtSecretIsStrong();
+  stdout.writeln('Base directory: ${AppEnvironment.baseDirectory}');
 
   final database = Database.instance;
   await database.initialize();
@@ -28,18 +34,34 @@ Future<void> main() async {
   final authService = AuthService(database: database);
   await authService.ensureAdminUserExists();
 
-  final journalService = JournalService(database: database);
+  final classificationService = LookupService(
+    LookupConfig.classifications,
+    database: database,
+  );
+  final bankService = LookupService(LookupConfig.banks, database: database);
+  final journalService = JournalService(
+    database: database,
+    classificationService: classificationService,
+    bankService: bankService,
+  );
   final attachmentService = AttachmentService(database: database);
+  final auditLogService = AuditLogService(database: database);
   final userService = UserService(
     database: database,
     authService: authService,
   );
-  final authMiddleware = AuthMiddleware();
+  final authMiddleware = AuthMiddleware(database: database);
 
   final authRoutes = AuthRoutes(authService);
   final journalRoutes = JournalRoutes(journalService);
   final attachmentRoutes = AttachmentRoutes(attachmentService);
+  final auditLogRoutes = AuditLogRoutes(auditLogService);
   final userRoutes = UserRoutes(userService, authService);
+  final classificationRoutes = LookupRoutes(
+    classificationService,
+    basePath: '/classifications',
+  );
+  final bankRoutes = LookupRoutes(bankService, basePath: '/banks');
 
   final publicRouter = Router()
     ..get('/health', (Request request) {
@@ -50,11 +72,15 @@ Future<void> main() async {
   final protectedRouter = Router()
     ..mount('/', journalRoutes.router.call)
     ..mount('/', attachmentRoutes.router.call)
-    ..mount('/', userRoutes.router.call);
+    ..mount('/', auditLogRoutes.router.call)
+    ..mount('/', userRoutes.router.call)
+    ..mount('/', classificationRoutes.router.call)
+    ..mount('/', bankRoutes.router.call);
 
   final handler = Pipeline()
       .addMiddleware(logRequests())
       .addMiddleware(_corsMiddleware())
+      .addMiddleware(RequestContext.middleware())
       .addHandler(
         Cascade()
             .add(publicRouter.call)
@@ -74,13 +100,19 @@ Future<void> main() async {
   );
 }
 
-/// يحذر إذا كان JWT_SECRET ما زال على القيمة الافتراضية.
-void _warnIfJwtSecretIsDefault() {
-  final secret = AppEnvironment.get('JWT_SECRET')?.trim();
-  if (secret == null || secret.isEmpty) {
+/// يوقف التشغيل إذا كان JWT_SECRET مفقوداً أو ضعيفاً.
+/// سابقاً كان الخادم يحذّر فقط ثم يعمل بسر معروف للجميع، وهذا يسمح لأي شخص
+/// بتزوير توكن مدير. الفشل المبكر هنا أفضل من العمل بشكل غير آمن.
+void _ensureJwtSecretIsStrong() {
+  try {
+    AppEnvironment.jwtSecret;
+  } on StateError catch (error) {
+    stderr.writeln('خطأ أمني: ${error.message}');
     stderr.writeln(
-      'تحذير أمني: JWT_SECRET غير مضبوط. استخدم قيمة قوية قبل تسليم النظام.',
+      'ملف .env المتوقع: ${AppEnvironment.resolvePath('.env')}\n'
+      'شغّل deploy/scripts/create-api-env.ps1 لتوليد سر عشوائي قوي.',
     );
+    exit(1);
   }
 }
 

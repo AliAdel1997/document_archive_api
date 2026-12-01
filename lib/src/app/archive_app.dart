@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/user_session.dart';
 import '../screens/journals_screen.dart';
 import '../screens/login_screen.dart';
+import '../services/api_client.dart';
 import '../services/auth_api_service.dart';
 import '../services/connection_settings_service.dart';
 import '../services/journal_api_service.dart';
@@ -19,6 +20,7 @@ class ArchiveApp extends StatefulWidget {
 class _ArchiveAppState extends State<ArchiveApp> {
   final _connectionSettingsService = ConnectionSettingsService();
   final _sessionStorageService = SessionStorageService();
+  final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
   UserSession? _session;
   String _baseUrl = ConnectionSettingsService.defaultBaseUrl;
   bool _isInitializing = true;
@@ -26,12 +28,36 @@ class _ArchiveAppState extends State<ArchiveApp> {
   @override
   void initState() {
     super.initState();
+    ApiClient.onSessionExpired = _handleSessionExpired;
     _loadStartupState();
+  }
+
+  @override
+  void dispose() {
+    if (ApiClient.onSessionExpired == _handleSessionExpired) {
+      ApiClient.onSessionExpired = null;
+    }
+    super.dispose();
+  }
+
+  /// يعيد المستخدم لشاشة الدخول عندما يرفض الخادم التوكن المحفوظ.
+  void _handleSessionExpired() {
+    if (_session == null) {
+      return;
+    }
+
+    _handleLogout();
+    _scaffoldMessengerKey.currentState?.showSnackBar(
+      const SnackBar(
+        content: Text('انتهت صلاحية الجلسة، الرجاء تسجيل الدخول مرة أخرى'),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      scaffoldMessengerKey: _scaffoldMessengerKey,
       debugShowCheckedModeBanner: false,
       title: 'نظام أرشفة الحسابات',
       theme: ThemeData(
@@ -64,9 +90,7 @@ class _ArchiveAppState extends State<ArchiveApp> {
         if (_isInitializing) {
           return const Directionality(
             textDirection: TextDirection.rtl,
-            child: Scaffold(
-              body: Center(child: CircularProgressIndicator()),
-            ),
+            child: Scaffold(body: Center(child: CircularProgressIndicator())),
           );
         }
         return child!;

@@ -219,8 +219,7 @@ class _UsersScreenState extends State<UsersScreen> {
                 _InfoBadge(label: 'الدور', value: _roleLabel(user.role)),
                 if (user.createdAt.isNotEmpty)
                   _InfoBadge(label: 'أنشئ في', value: user.createdAt),
-                if (isCurrentUser)
-                  const _CurrentUserBadge(),
+                if (isCurrentUser) const _CurrentUserBadge(),
               ],
             ),
             const SizedBox(height: 16),

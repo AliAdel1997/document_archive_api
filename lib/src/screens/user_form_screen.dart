@@ -165,7 +165,9 @@ class _UserFormScreenState extends State<UserFormScreen> {
                           Expanded(
                             child: FilledButton(
                               onPressed: _submit,
-                              child: Text(_isEditMode ? 'حفظ التعديل' : 'إنشاء'),
+                              child: Text(
+                                _isEditMode ? 'حفظ التعديل' : 'إنشاء',
+                              ),
                             ),
                           ),
                         ],

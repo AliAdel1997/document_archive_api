@@ -1,4 +1,6 @@
 # Miscellaneous
+.env
+**/.env
 *.class
 *.log
 *.pyc
@@ -43,3 +45,14 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# أسرار التشغيل وملفات المستخدمين: لا تُرفع للمستودع أبداً
+deploy/api/.env
+server/uploads/*
+!server/uploads/.gitkeep
+deploy/api/uploads/
+deploy/api/backups/
+*.bak
+
+# نسخ احتياطية محلية من الخادم (update-api.ps1)
+deploy/api/document_archiving_server.*.exe

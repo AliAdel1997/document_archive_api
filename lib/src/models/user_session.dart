@@ -19,19 +19,11 @@ class UserSession {
 
   /// يحول الجلسة إلى JSON حتى تبقى محفوظة بعد إغلاق التطبيق.
   Map<String, dynamic> toJson() {
-    return {
-      'baseUrl': baseUrl,
-      'token': token,
-      'user': user.toJson(),
-    };
+    return {'baseUrl': baseUrl, 'token': token, 'user': user.toJson()};
   }
 
   /// يبني نسخة جديدة من الجلسة مع تغييرات محددة.
-  UserSession copyWith({
-    String? baseUrl,
-    String? token,
-    AppUser? user,
-  }) {
+  UserSession copyWith({String? baseUrl, String? token, AppUser? user}) {
     return UserSession(
       baseUrl: baseUrl ?? this.baseUrl,
       token: token ?? this.token,

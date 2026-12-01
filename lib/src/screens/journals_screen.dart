@@ -1,17 +1,30 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/journal_model.dart';
+import '../models/lookup_item.dart';
 import '../models/paginated_journals.dart';
 import '../models/user_session.dart';
 import '../services/api_client.dart';
+import '../services/audit_log_api_service.dart';
 import '../services/auth_api_service.dart';
 import '../services/connection_settings_service.dart';
 import '../services/journal_api_service.dart';
+import '../services/lookup_api_service.dart';
 import '../services/user_api_service.dart';
+import '../utils/arabic_months.dart';
+import '../utils/arabic_search.dart';
+import '../utils/responsive.dart';
+import '../widgets/lookup_widgets.dart';
+import 'audit_logs_screen.dart';
 import 'change_password_screen.dart';
 import 'connection_settings_screen.dart';
 import 'journal_details_screen.dart';
 import 'journal_form_screen.dart';
+import 'lookups_screen.dart';
+import 'trash_screen.dart';
 import 'users_screen.dart';
 
 /// هذه الشاشة تعرض الفلاتر وقائمة اليوميات والتنقل بين العمليات.
@@ -40,19 +53,66 @@ class _JournalsScreenState extends State<JournalsScreen> {
   final _fiscalYearController = TextEditingController(
     text: DateTime.now().year.toString(),
   );
-  final _monthController = TextEditingController();
+  final _amountMinController = TextEditingController();
+  final _amountMaxController = TextEditingController();
+  final _searchFocusNode = FocusNode();
 
   String _documentType = '';
+  String _month = '';
+  DateTimeRange? _dateRange;
+  bool? _hasAttachments;
+  String _sortBy = '';
+  String _sortDir = 'desc';
+  bool _showAdvancedFilters = false;
+
   bool _isLoading = true;
   PaginatedJournals? _result;
   String? _errorMessage;
   int _currentPage = 1;
+
+  /// مؤقت البحث الفوري: ننتظر توقف الكتابة 400ms قبل إرسال الطلب،
+  /// فكتابة "رواتب" ترسل طلباً واحداً بدل خمسة.
+  Timer? _debounce;
+  static const _debounceDelay = Duration(milliseconds: 400);
+
+  /// رقم تسلسلي للطلبات: إذا وصل رد طلب قديم بعد رد طلب أحدث نتجاهله،
+  /// وإلا قد تظهر نتائج "روا" فوق نتائج "رواتب".
+  int _loadRequestId = 0;
+
+  /// كلمات البحث التي أنتجت النتائج المعروضة حالياً (لإبرازها).
+  List<String> _highlightTerms = const [];
+
+  static const _sortOptions = <String, String>{
+    '': 'الأحدث تاريخاً',
+    'date': 'تاريخ المستند',
+    'amount': 'المبلغ',
+    'documentNumber': 'رقم المستند',
+    'journalNumber': 'رقم اليومية',
+    'createdAt': 'تاريخ الإدخال',
+  };
 
   bool get _canWrite =>
       widget.session.user.role == 'admin' ||
       widget.session.user.role == 'accountant';
 
   bool get _canDelete => widget.session.user.role == 'admin';
+
+  late final _classificationService = LookupApiService(
+    kind: LookupKind.classifications,
+    session: widget.session,
+  );
+  late final _bankService = LookupApiService(
+    kind: LookupKind.banks,
+    session: widget.session,
+  );
+
+  /// فلتر التبويب والمصرف. نحفظ العنصر كاملاً (وليس المعرّف فقط)
+  /// لنعرض اسمه في رقاقة الفلتر الفعال.
+  LookupItem? _filterClassification;
+  LookupItem? _filterBank;
+
+  /// يتغير لإعادة بناء حقول فلتر القوائم بعد تعديلها من شاشة الإدارة.
+  int _lookupsVersion = 0;
 
   @override
   void initState() {
@@ -62,14 +122,79 @@ class _JournalsScreenState extends State<JournalsScreen> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchController.dispose();
     _fiscalYearController.dispose();
-    _monthController.dispose();
+    _amountMinController.dispose();
+    _amountMaxController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
   }
 
+  /// يجدول تطبيق الفلاتر بعد توقف الكتابة.
+  void _scheduleApplyFilters() {
+    _debounce?.cancel();
+    _debounce = Timer(_debounceDelay, _applyFilters);
+    // لتحديث زر "مسح الفلاتر" فوراً أثناء الكتابة.
+    setState(() {});
+  }
+
+  bool get _hasActiveFilters =>
+      _searchController.text.trim().isNotEmpty ||
+      _month.isNotEmpty ||
+      _documentType.isNotEmpty ||
+      _dateRange != null ||
+      _amountMinController.text.trim().isNotEmpty ||
+      _amountMaxController.text.trim().isNotEmpty ||
+      _hasAttachments != null ||
+      _filterClassification != null ||
+      _filterBank != null ||
+      _fiscalYearController.text.trim() != DateTime.now().year.toString();
+
+  void _clearFilters() {
+    _searchController.clear();
+    _amountMinController.clear();
+    _amountMaxController.clear();
+    _fiscalYearController.text = DateTime.now().year.toString();
+    setState(() {
+      _month = '';
+      _documentType = '';
+      _dateRange = null;
+      _hasAttachments = null;
+      _filterClassification = null;
+      _filterBank = null;
+    });
+    _applyFilters();
+  }
+
+  /// اختصارات لوحة المفاتيح: Ctrl+F للبحث، Esc لمسح البحث.
+  Map<ShortcutActivator, VoidCallback> get _shortcuts => {
+    const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+      _searchFocusNode.requestFocus();
+      _searchController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _searchController.text.length,
+      );
+    },
+    const SingleActivator(LogicalKeyboardKey.escape): () {
+      if (_searchController.text.isNotEmpty) {
+        _searchController.clear();
+        _applyFilters();
+      }
+    },
+  };
+
   @override
   Widget build(BuildContext context) {
+    // CallbackShortcuts يلتقط المفاتيح عندما يكون التركيز داخل الشاشة،
+    // و Focus(autofocus) يضمن وجود تركيز حتى قبل النقر على أي حقل.
+    return CallbackShortcuts(
+      bindings: _shortcuts,
+      child: Focus(autofocus: true, child: _buildScaffold(context)),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFF4F7F6),
       appBar: AppBar(
@@ -77,40 +202,34 @@ class _JournalsScreenState extends State<JournalsScreen> {
         surfaceTintColor: Colors.transparent,
         title: const Text(
           'نظام أرشفة المستندات',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
-        actions: [
-          IconButton(
-            onPressed: _openConnectionSettings,
-            tooltip: 'إعدادات الاتصال',
-            icon: const Icon(Icons.settings_ethernet_outlined),
-          ),
-          IconButton(
-            onPressed: _openChangePassword,
-            tooltip: 'تغيير كلمة المرور',
-            icon: const Icon(Icons.lock_reset_outlined),
-          ),
-          if (widget.session.user.role == 'admin')
-            IconButton(
-              onPressed: _openUsersManagement,
-              tooltip: 'إدارة المستخدمين',
-              icon: const Icon(Icons.manage_accounts_outlined),
-            ),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: _UserChip(
-                name: widget.session.user.fullName,
-                role: _roleLabel(widget.session.user.role),
-              ),
-            ),
-          ),
-          IconButton(
-            onPressed: widget.onLogout,
-            tooltip: 'تسجيل الخروج',
-            icon: const Icon(Icons.logout),
-          ),
-        ],
+        actions: context.screenWidth < Breakpoints.appBarActions
+            ? [_buildCompactMenu()]
+            : [
+                for (final action in _navActions)
+                  IconButton(
+                    onPressed: action.onPressed,
+                    tooltip: action.label,
+                    icon: Icon(action.icon),
+                  ),
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: _UserChip(
+                      name: widget.session.user.fullName,
+                      role: _roleLabel(widget.session.user.role),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: widget.onLogout,
+                  tooltip: 'تسجيل الخروج',
+                  icon: const Icon(Icons.logout),
+                ),
+              ],
       ),
       floatingActionButton: _canWrite
           ? FloatingActionButton.extended(
@@ -142,14 +261,102 @@ class _JournalsScreenState extends State<JournalsScreen> {
     );
   }
 
+  /// أزرار الشريط العلوي حسب صلاحية المستخدم. بالشاشة العريضة تطلع أيقونات،
+  /// وبالهاتف تنجمع داخل قائمة.
+  List<_NavAction> get _navActions {
+    final isAdmin = widget.session.user.role == 'admin';
+    return [
+      _NavAction(
+        Icons.settings_ethernet_outlined,
+        'إعدادات الاتصال',
+        _openConnectionSettings,
+      ),
+      _NavAction(
+        Icons.lock_reset_outlined,
+        'تغيير كلمة المرور',
+        _openChangePassword,
+      ),
+      if (isAdmin)
+        _NavAction(
+          Icons.manage_accounts_outlined,
+          'إدارة المستخدمين',
+          _openUsersManagement,
+        ),
+      if (isAdmin)
+        _NavAction(
+          Icons.manage_history_outlined,
+          'سجل العمليات',
+          _openAuditLogs,
+        ),
+      if (_canWrite)
+        _NavAction(
+          Icons.account_tree_outlined,
+          'التبويبات والمصارف',
+          _openLookups,
+        ),
+      if (isAdmin)
+        _NavAction(Icons.delete_sweep_outlined, 'سلة المحذوفات', _openTrash),
+    ];
+  }
+
+  /// قائمة الشريط العلوي بالهاتف: اسم المستخدم فوق، ثم الصفحات، ثم الخروج.
+  Widget _buildCompactMenu() {
+    final user = widget.session.user;
+    return PopupMenuButton<VoidCallback>(
+      tooltip: 'القائمة',
+      icon: const Icon(Icons.menu),
+      onSelected: (action) => action(),
+      itemBuilder: (context) => [
+        PopupMenuItem<VoidCallback>(
+          enabled: false,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.account_circle_outlined),
+            title: Text(
+              user.fullName.isEmpty ? user.username : user.fullName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF1C2421),
+              ),
+            ),
+            subtitle: Text(_roleLabel(user.role)),
+          ),
+        ),
+        const PopupMenuDivider(),
+        for (final action in _navActions)
+          PopupMenuItem<VoidCallback>(
+            value: action.onPressed,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(action.icon),
+              title: Text(action.label),
+            ),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem<VoidCallback>(
+          value: widget.onLogout,
+          child: const ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.logout, color: Color(0xFFB42318)),
+            title: Text(
+              'تسجيل الخروج',
+              style: TextStyle(color: Color(0xFFB42318)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   /// يعرض بطاقة ترحيب سريعة بالمستخدم الحالي.
   Widget _buildHeaderCard(BuildContext context) {
     final result = _result;
     final visibleItems = result?.items.length ?? 0;
     final totalItems = result?.total ?? 0;
-    final totalAmount = result == null
-        ? 0.0
-        : result.items.fold<double>(0, (sum, item) => sum + item.amount);
+    // المجموع يأتي من الخادم لكل النتائج المطابقة، وليس للصفحة فقط.
+    final totalAmount = result?.totalAmount ?? 0.0;
 
     return Container(
       padding: const EdgeInsets.all(22),
@@ -212,7 +419,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
                 icon: Icons.view_list_outlined,
               ),
               _HeaderMetric(
-                label: 'مبالغ الصفحة',
+                label: 'مجموع المبالغ',
                 value: _formatAmount(totalAmount),
                 icon: Icons.payments_outlined,
               ),
@@ -241,11 +448,14 @@ class _JournalsScreenState extends State<JournalsScreen> {
           child: Icon(icon, color: const Color(0xFF0F766E), size: 20),
         ),
         const SizedBox(width: 10),
-        Text(
-          title,
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
         ),
-        const Spacer(),
         if (trailing != null) trailing,
       ],
     );
@@ -271,51 +481,26 @@ class _JournalsScreenState extends State<JournalsScreen> {
     );
   }
 
+  /// حقل فلتر بعرض ثابت بالشاشات العريضة، وبعرض الشاشة كامل بالهاتف
+  /// (حتى ما يطلع كل حقل صغير بسطر لوحده).
   Widget _buildFieldShell({required double width, required Widget child}) {
     return SizedBox(
-      width: width,
+      width: context.isCompact ? double.infinity : width,
       child: child,
     );
   }
 
-  Widget _buildSearchButton() {
-    return SizedBox(
-      height: 52,
-      child: FilledButton.icon(
-        onPressed: _applyFilters,
-        icon: const Icon(Icons.search),
-        label: const Text('بحث'),
-        style: FilledButton.styleFrom(
-          backgroundColor: const Color(0xFF0F766E),
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: 22),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildClearFiltersButton() {
-    final hasFilters =
-        _searchController.text.trim().isNotEmpty ||
-        _monthController.text.trim().isNotEmpty ||
-        _documentType.isNotEmpty ||
-        _fiscalYearController.text.trim() != DateTime.now().year.toString();
-
+    // بالهاتف أيقونة بس حتى يبقى مكان لعنوان القسم.
+    if (context.isCompact) {
+      return IconButton(
+        onPressed: _hasActiveFilters ? _clearFilters : null,
+        tooltip: 'مسح الفلاتر',
+        icon: const Icon(Icons.filter_alt_off_outlined),
+      );
+    }
     return TextButton.icon(
-      onPressed: hasFilters
-          ? () {
-              _searchController.clear();
-              _monthController.clear();
-              _fiscalYearController.text = DateTime.now().year.toString();
-              setState(() {
-                _documentType = '';
-              });
-              _applyFilters();
-            }
-          : null,
+      onPressed: _hasActiveFilters ? _clearFilters : null,
       icon: const Icon(Icons.filter_alt_off_outlined),
       label: const Text('مسح الفلاتر'),
     );
@@ -365,28 +550,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
     return Icons.request_quote_outlined;
   }
 
-  String _monthName(int month) {
-    const months = [
-      'يناير',
-      'فبراير',
-      'مارس',
-      'أبريل',
-      'مايو',
-      'يونيو',
-      'يوليو',
-      'أغسطس',
-      'سبتمبر',
-      'أكتوبر',
-      'نوفمبر',
-      'ديسمبر',
-    ];
-
-    if (month < 1 || month > 12) {
-      return '$month';
-    }
-
-    return months[month - 1];
-  }
+  String _monthName(int month) => ArabicMonths.name(month);
 
   /// يعرض الفلاتر بشكل مباشر وواضح.
   Widget _buildFiltersCard() {
@@ -402,17 +566,28 @@ class _JournalsScreenState extends State<JournalsScreen> {
           const SizedBox(height: 16),
           TextField(
             controller: _searchController,
+            focusNode: _searchFocusNode,
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search),
-              labelText: 'بحث في عنوان المستند أو رقم المستند أو التفاصيل',
-              suffixIcon: IconButton(
-                onPressed: () {
-                  _searchController.clear();
-                  _applyFilters();
-                },
-                icon: const Icon(Icons.clear),
-              ),
+              labelText:
+                  'ابحث في العنوان، الرقم، التفاصيل، المبلغ أو أسماء المرفقات',
+              // اختصارات الكيبورد ما إلها معنى بالهاتف.
+              hintText: ConnectionSettingsService.isMobileDevice
+                  ? 'مثال: رواتب تشرين'
+                  : 'مثال: رواتب تشرين  (Ctrl+F للتركيز، Esc للمسح)',
+              suffixIcon: _searchController.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'مسح البحث',
+                      onPressed: () {
+                        _searchController.clear();
+                        _applyFilters();
+                      },
+                      icon: const Icon(Icons.clear),
+                    ),
             ),
+            // البحث الفوري: لا حاجة للضغط على زر.
+            onChanged: (_) => _scheduleApplyFilters(),
             onSubmitted: (_) => _applyFilters(),
           ),
           const SizedBox(height: 12),
@@ -422,33 +597,64 @@ class _JournalsScreenState extends State<JournalsScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _buildFieldShell(
-                width: 180,
+                width: 150,
                 child: TextField(
                   controller: _fiscalYearController,
                   keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(4),
+                  ],
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.calendar_today_outlined),
                     labelText: 'السنة المالية',
+                    hintText: 'كل السنوات',
                   ),
-                  onSubmitted: (_) => _applyFilters(),
+                  // نطبق فقط عند اكتمال السنة أو مسحها، لا مع كل رقم.
+                  onChanged: (value) {
+                    if (value.isEmpty || value.length == 4) {
+                      _scheduleApplyFilters();
+                    }
+                  },
                 ),
               ),
               _buildFieldShell(
-                width: 160,
-                child: TextField(
-                  controller: _monthController,
-                  keyboardType: TextInputType.number,
+                width: 170,
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey('month-$_month'),
+                  initialValue: _month,
+                  // isExpanded: النص يأخذ عرض الحقل ويُقص بدل أن يفيض خارجه.
+                  isExpanded: true,
+                  // في الحقل نعرض اسم الشهر فقط، وفي القائمة "الرقم - الاسم".
+                  selectedItemBuilder: (context) => [
+                    const Text('الكل'),
+                    for (var month = 1; month <= 12; month++)
+                      Text(_monthName(month), overflow: TextOverflow.ellipsis),
+                  ],
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.date_range_outlined),
                     labelText: 'الشهر',
                   ),
-                  onSubmitted: (_) => _applyFilters(),
+                  items: [
+                    const DropdownMenuItem(value: '', child: Text('الكل')),
+                    for (var month = 1; month <= 12; month++)
+                      DropdownMenuItem(
+                        value: '$month',
+                        child: Text(ArabicMonths.numberedName(month)),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    setState(() => _month = value ?? '');
+                    _applyFilters();
+                  },
                 ),
               ),
               _buildFieldShell(
-                width: 220,
+                width: 180,
                 child: DropdownButtonFormField<String>(
+                  key: ValueKey('type-$_documentType'),
                   initialValue: _documentType,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.description_outlined),
                     labelText: 'نوع المستند',
@@ -465,18 +671,295 @@ class _JournalsScreenState extends State<JournalsScreen> {
                     ),
                   ],
                   onChanged: (value) {
-                    setState(() {
-                      _documentType = value ?? '';
-                    });
+                    setState(() => _documentType = value ?? '');
+                    _applyFilters();
                   },
                 ),
               ),
-              _buildSearchButton(),
+              _buildSortControl(),
+              TextButton.icon(
+                onPressed: () => setState(
+                  () => _showAdvancedFilters = !_showAdvancedFilters,
+                ),
+                icon: Icon(
+                  _showAdvancedFilters
+                      ? Icons.expand_less
+                      : Icons.filter_list_outlined,
+                ),
+                label: Text(
+                  _advancedFiltersCount == 0
+                      ? 'فلاتر متقدمة'
+                      : 'فلاتر متقدمة ($_advancedFiltersCount)',
+                ),
+              ),
             ],
+          ),
+          // AnimatedSize يجعل ظهور/اختفاء القسم سلساً بدل القفز المفاجئ.
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            alignment: Alignment.topCenter,
+            child: _showAdvancedFilters
+                ? _buildAdvancedFilters()
+                : const SizedBox(width: double.infinity),
+          ),
+          if (_activeFilterChips.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, children: _activeFilterChips),
+          ],
+        ],
+      ),
+    );
+  }
+
+  int get _advancedFiltersCount => [
+    _dateRange != null,
+    _amountMinController.text.trim().isNotEmpty ||
+        _amountMaxController.text.trim().isNotEmpty,
+    _hasAttachments != null,
+    _filterClassification != null,
+    _filterBank != null,
+  ].where((active) => active).length;
+
+  /// قائمة الترتيب + زر اتجاه الترتيب.
+  Widget _buildSortControl() {
+    final dropdown = DropdownButtonFormField<String>(
+      initialValue: _sortBy,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        prefixIcon: Icon(Icons.sort),
+        labelText: 'الترتيب حسب',
+      ),
+      items: [
+        for (final entry in _sortOptions.entries)
+          DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+      ],
+      onChanged: (value) {
+        setState(() => _sortBy = value ?? '');
+        _applyFilters();
+      },
+    );
+
+    // بالهاتف القائمة تاخذ العرض الباقي جنب زر الاتجاه.
+    return Row(
+      mainAxisSize: context.isCompact ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        if (context.isCompact)
+          Expanded(child: dropdown)
+        else
+          SizedBox(width: 190, child: dropdown),
+        if (_sortBy.isNotEmpty)
+          IconButton(
+            tooltip: _sortDir == 'desc' ? 'تنازلي' : 'تصاعدي',
+            onPressed: () {
+              setState(() => _sortDir = _sortDir == 'desc' ? 'asc' : 'desc');
+              _applyFilters();
+            },
+            icon: Icon(
+              _sortDir == 'desc' ? Icons.arrow_downward : Icons.arrow_upward,
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// الفلاتر المتقدمة: مدى التاريخ، مدى المبلغ، وجود مرفقات.
+  Widget _buildAdvancedFilters() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 52),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            onPressed: _pickDateRange,
+            icon: const Icon(Icons.event_note_outlined),
+            label: Text(
+              _dateRange == null
+                  ? 'من تاريخ — إلى تاريخ'
+                  : '${_formatDate(_dateRange!.start)}  ←  ${_formatDate(_dateRange!.end)}',
+            ),
+          ),
+          _buildFieldShell(
+            width: 150,
+            child: TextField(
+              controller: _amountMinController,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              ],
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.trending_up),
+                labelText: 'المبلغ من',
+              ),
+              onChanged: (_) => _scheduleApplyFilters(),
+            ),
+          ),
+          _buildFieldShell(
+            width: 150,
+            child: TextField(
+              controller: _amountMaxController,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              ],
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.trending_down),
+                labelText: 'المبلغ إلى',
+              ),
+              onChanged: (_) => _scheduleApplyFilters(),
+            ),
+          ),
+          SizedBox(
+            width: 280,
+            child: LookupSelectorField(
+              key: ValueKey('filter-class-$_lookupsVersion'),
+              service: _classificationService,
+              selectedId: _filterClassification?.id,
+              includeInactive: true,
+              onChanged: (item) {
+                setState(() => _filterClassification = item);
+                _applyFilters();
+              },
+            ),
+          ),
+          SizedBox(
+            width: 240,
+            child: LookupSelectorField(
+              key: ValueKey('filter-bank-$_lookupsVersion'),
+              service: _bankService,
+              selectedId: _filterBank?.id,
+              includeInactive: true,
+              onChanged: (item) {
+                setState(() => _filterBank = item);
+                _applyFilters();
+              },
+            ),
+          ),
+          SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 0, label: Text('الكل')),
+              ButtonSegment(
+                value: 1,
+                icon: Icon(Icons.attach_file),
+                label: Text('بمرفقات'),
+              ),
+              ButtonSegment(
+                value: 2,
+                icon: Icon(Icons.link_off),
+                label: Text('بدون مرفقات'),
+              ),
+            ],
+            selected: {
+              _hasAttachments == null ? 0 : (_hasAttachments! ? 1 : 2),
+            },
+            onSelectionChanged: (selection) {
+              final value = selection.first;
+              setState(() {
+                _hasAttachments = value == 0 ? null : value == 1;
+              });
+              _applyFilters();
+            },
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _pickDateRange() async {
+    final now = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(now.year + 1, 12, 31),
+      initialDateRange: _dateRange,
+      helpText: 'اختر مدى تاريخ المستند',
+      saveText: 'تطبيق',
+      builder: (context, child) =>
+          Directionality(textDirection: TextDirection.rtl, child: child!),
+    );
+
+    if (picked == null) {
+      return;
+    }
+
+    setState(() => _dateRange = picked);
+    _applyFilters();
+  }
+
+  String _formatDate(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
+  /// رقائق تُظهر الفلاتر الفعالة، وكل واحدة تُزال بنقرة.
+  /// تجيب المستخدم عن سؤال "لماذا أرى هذه النتائج فقط؟".
+  List<Widget> get _activeFilterChips {
+    Widget chip(String label, VoidCallback onRemove) {
+      return InputChip(
+        label: Text(label),
+        onDeleted: () {
+          onRemove();
+          _applyFilters();
+        },
+        deleteButtonTooltipMessage: 'إزالة',
+        backgroundColor: const Color(0xFFE7F3F1),
+        side: BorderSide.none,
+      );
+    }
+
+    final search = _searchController.text.trim();
+    final amountMin = _amountMinController.text.trim();
+    final amountMax = _amountMaxController.text.trim();
+
+    return [
+      if (search.isNotEmpty)
+        chip('بحث: "$search"', () => _searchController.clear()),
+      if (_month.isNotEmpty)
+        chip(
+          'الشهر: ${_monthName(int.parse(_month))}',
+          () => setState(() => _month = ''),
+        ),
+      if (_documentType.isNotEmpty)
+        chip(_documentType, () => setState(() => _documentType = '')),
+      if (_dateRange != null)
+        chip(
+          'من ${_formatDate(_dateRange!.start)} إلى ${_formatDate(_dateRange!.end)}',
+          () => setState(() => _dateRange = null),
+        ),
+      if (amountMin.isNotEmpty || amountMax.isNotEmpty)
+        chip(
+          'المبلغ: ${amountMin.isEmpty ? '…' : amountMin} – ${amountMax.isEmpty ? '…' : amountMax}',
+          () {
+            _amountMinController.clear();
+            _amountMaxController.clear();
+          },
+        ),
+      if (_hasAttachments != null)
+        chip(
+          _hasAttachments! ? 'بمرفقات فقط' : 'بدون مرفقات فقط',
+          () => setState(() => _hasAttachments = null),
+        ),
+      if (_filterClassification != null)
+        chip(
+          'التبويب: ${_filterClassification!.label}',
+          () => setState(() => _filterClassification = null),
+        ),
+      if (_filterBank != null)
+        chip(
+          'المصرف: ${_filterBank!.label}',
+          () => setState(() => _filterBank = null),
+        ),
+    ];
   }
 
   Widget _buildLoadingState() {
@@ -534,16 +1017,29 @@ class _JournalsScreenState extends State<JournalsScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            const Text(
-              'لا توجد مستندات مطابقة',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            Text(
+              _searchController.text.trim().isEmpty
+                  ? 'لا توجد مستندات مطابقة'
+                  : 'لا توجد نتائج لـ "${_searchController.text.trim()}"',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 6),
-            const Text(
-              'جرّب تعديل الفلاتر أو إضافة مستند جديد.',
+            Text(
+              _hasActiveFilters
+                  ? 'تأكد من الإملاء، أو جرّب كلمات أقل، أو وسّع الفلاتر (مثلاً اجعل السنة "كل السنوات").'
+                  : 'لم يُضف أي مستند بعد.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Color(0xFF64746F)),
+              style: const TextStyle(color: Color(0xFF64746F)),
             ),
+            if (_hasActiveFilters) ...[
+              const SizedBox(height: 14),
+              FilledButton.tonalIcon(
+                onPressed: _clearFilters,
+                icon: const Icon(Icons.filter_alt_off_outlined),
+                label: const Text('مسح كل الفلاتر'),
+              ),
+            ],
           ],
         ),
       ),
@@ -552,7 +1048,11 @@ class _JournalsScreenState extends State<JournalsScreen> {
 
   /// يعرض حالة النتائج والقائمة والصفحات.
   Widget _buildResultSection(BuildContext context) {
-    if (_isLoading) {
+    final result = _result;
+
+    // مؤشر التحميل الكامل فقط في أول تحميل. بعدها نُبقي النتائج القديمة
+    // ظاهرة مع شريط رفيع، حتى لا "تقفز" الشاشة مع كل حرف في البحث الفوري.
+    if (_isLoading && result == null) {
       return _buildLoadingState();
     }
 
@@ -560,11 +1060,35 @@ class _JournalsScreenState extends State<JournalsScreen> {
       return _buildErrorState();
     }
 
-    final result = _result;
+    final Widget content;
     if (result == null || result.items.isEmpty) {
-      return _buildEmptyState();
+      content = _buildEmptyState();
+    } else {
+      content = _buildResultsPanel(result);
     }
 
+    // passthrough: يمرر عرض القائمة الكامل للمحتوى. الافتراضي (loose)
+    // يجعل بطاقة "لا توجد مستندات" تنكمش على قدر محتواها وتلتصق بالطرف.
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        AnimatedOpacity(
+          duration: const Duration(milliseconds: 150),
+          opacity: _isLoading ? 0.55 : 1,
+          child: content,
+        ),
+        if (_isLoading)
+          const Positioned(
+            top: 0,
+            left: 18,
+            right: 18,
+            child: LinearProgressIndicator(minHeight: 3),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildResultsPanel(PaginatedJournals result) {
     return _buildPanel(
       child: Column(
         children: [
@@ -579,11 +1103,24 @@ class _JournalsScreenState extends State<JournalsScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              'عُثر على ${result.total} مستند  •  المجموع ${_formatAmount(result.totalAmount)}',
+              style: const TextStyle(
+                color: Color(0xFF0F766E),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
           const SizedBox(height: 14),
           ...result.items.map(_buildJournalCard),
           const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
             children: [
               OutlinedButton.icon(
                 onPressed: result.page > 1
@@ -592,7 +1129,6 @@ class _JournalsScreenState extends State<JournalsScreen> {
                 icon: const Icon(Icons.chevron_right),
                 label: const Text('السابق'),
               ),
-              const SizedBox(width: 12),
               FilledButton.tonalIcon(
                 onPressed: result.page < result.totalPages
                     ? () => _changePage(result.page + 1)
@@ -603,6 +1139,19 @@ class _JournalsScreenState extends State<JournalsScreen> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  /// يُبرز كلمات البحث داخل النص (مع مراعاة التوحيد العربي).
+  TextSpan _highlight(String text, TextStyle style) {
+    return ArabicSearch.highlight(
+      text,
+      _highlightTerms,
+      style: style,
+      highlightStyle: const TextStyle(
+        backgroundColor: Color(0xFFFFE8A3),
+        color: Color(0xFF5C3B00),
       ),
     );
   }
@@ -642,11 +1191,14 @@ class _JournalsScreenState extends State<JournalsScreen> {
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: Text(
-                      journal.documentTitle,
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900,
+                    child: Text.rich(
+                      _highlight(
+                        journal.documentTitle,
+                        const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF1C2421),
+                        ),
                       ),
                     ),
                   ),
@@ -678,6 +1230,10 @@ class _JournalsScreenState extends State<JournalsScreen> {
                     icon: Icons.tag_outlined,
                     label: 'رقم المستند',
                     value: journal.documentNumber,
+                    valueSpan: _highlight(
+                      journal.documentNumber,
+                      _InfoBadge.valueStyle,
+                    ),
                   ),
                   _InfoBadge(
                     icon: Icons.event_outlined,
@@ -694,15 +1250,61 @@ class _JournalsScreenState extends State<JournalsScreen> {
                     label: 'الشهر',
                     value: _monthName(journal.month),
                   ),
+                  if (journal.classificationLabel.isNotEmpty)
+                    _InfoBadge(
+                      icon: Icons.account_tree_outlined,
+                      label: 'التبويب',
+                      value: journal.classificationLabel,
+                      valueSpan: _highlight(
+                        journal.classificationLabel,
+                        _InfoBadge.valueStyle,
+                      ),
+                    ),
+                  if (journal.hasCheque)
+                    _InfoBadge(
+                      icon: Icons.confirmation_number_outlined,
+                      label: 'الصك',
+                      value: '${journal.chequeNumber}  (${journal.chequeDate})',
+                      valueSpan: TextSpan(
+                        children: [
+                          _highlight(
+                            journal.chequeNumber,
+                            _InfoBadge.valueStyle,
+                          ),
+                          TextSpan(
+                            text: '  ${journal.chequeDate}',
+                            style: const TextStyle(color: Color(0xFF64746F)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (journal.bankLabel.isNotEmpty)
+                    _InfoBadge(
+                      icon: Icons.account_balance_outlined,
+                      label: 'المصرف',
+                      value: journal.bankLabel,
+                      valueSpan: _highlight(
+                        journal.bankLabel,
+                        _InfoBadge.valueStyle,
+                      ),
+                    ),
+                  if (journal.attachmentsCount > 0)
+                    _InfoBadge(
+                      icon: Icons.attach_file,
+                      label: 'المرفقات',
+                      value: '${journal.attachmentsCount}',
+                    ),
                 ],
               ),
               if (journal.details.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Text(
-                  journal.details,
+                Text.rich(
+                  _highlight(
+                    journal.details,
+                    const TextStyle(color: Color(0xFF505A55)),
+                  ),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Color(0xFF505A55)),
                 ),
               ],
               const SizedBox(height: 16),
@@ -724,8 +1326,8 @@ class _JournalsScreenState extends State<JournalsScreen> {
                   if (_canDelete)
                     IconButton.filledTonal(
                       onPressed: () => _deleteJournal(journal),
-                      tooltip: 'حذف',
-                      icon: const Icon(Icons.delete_outline),
+                      tooltip: 'نقل إلى سلة المحذوفات',
+                      icon: const Icon(Icons.delete_sweep_outlined),
                     ),
                 ],
               ),
@@ -738,6 +1340,10 @@ class _JournalsScreenState extends State<JournalsScreen> {
 
   /// يجلب اليوميات من الـ API.
   Future<void> _loadJournals() async {
+    _debounce?.cancel();
+    final requestId = ++_loadRequestId;
+    final searchText = _searchController.text;
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -746,30 +1352,47 @@ class _JournalsScreenState extends State<JournalsScreen> {
     try {
       final result = await widget.journalApiService.fetchJournals(
         session: widget.session,
-        search: _searchController.text,
+        search: searchText,
         fiscalYear: _fiscalYearController.text,
-        month: _monthController.text,
+        month: _month,
         documentType: _documentType,
+        dateFrom: _dateRange?.start,
+        dateTo: _dateRange?.end,
+        amountMin: _amountMinController.text,
+        amountMax: _amountMaxController.text,
+        hasAttachments: _hasAttachments,
+        classificationId: _filterClassification?.id,
+        bankId: _filterBank?.id,
+        sortBy: _sortBy,
+        sortDir: _sortDir,
         page: _currentPage,
       );
 
-      if (!mounted) {
+      // رد قديم وصل متأخراً: نتجاهله لأن هناك طلباً أحدث.
+      if (!mounted || requestId != _loadRequestId) {
         return;
       }
 
       setState(() {
         _result = result;
+        _highlightTerms = ArabicSearch.splitTerms(searchText);
       });
     } on ApiClientException catch (error) {
+      if (!mounted || requestId != _loadRequestId) {
+        return;
+      }
       setState(() {
         _errorMessage = error.message;
       });
     } catch (_) {
+      if (!mounted || requestId != _loadRequestId) {
+        return;
+      }
       setState(() {
         _errorMessage = 'تعذر تحميل اليوميات';
       });
     } finally {
-      if (mounted) {
+      if (mounted && requestId == _loadRequestId) {
         setState(() {
           _isLoading = false;
         });
@@ -797,9 +1420,19 @@ class _JournalsScreenState extends State<JournalsScreen> {
   Future<void> _openCreateForm() async {
     final result = await Navigator.of(context).push<JournalFormResult>(
       MaterialPageRoute(
-        builder: (_) => const Directionality(
+        builder: (_) => Directionality(
           textDirection: TextDirection.rtl,
-          child: JournalFormScreen(),
+          child: JournalFormScreen(
+            suggestDocumentNumber: (fiscalYear, documentType) =>
+                widget.journalApiService.suggestNextDocumentNumber(
+                  session: widget.session,
+                  fiscalYear: fiscalYear,
+                  documentType: documentType,
+                ),
+            classificationService: _classificationService,
+            bankService: _bankService,
+            canManageLookups: _canWrite,
+          ),
         ),
       ),
     );
@@ -846,7 +1479,12 @@ class _JournalsScreenState extends State<JournalsScreen> {
       MaterialPageRoute(
         builder: (_) => Directionality(
           textDirection: TextDirection.rtl,
-          child: JournalFormScreen(initialJournal: fullJournal),
+          child: JournalFormScreen(
+            initialJournal: fullJournal,
+            classificationService: _classificationService,
+            bankService: _bankService,
+            canManageLookups: _canWrite,
+          ),
         ),
       ),
     );
@@ -911,6 +1549,50 @@ class _JournalsScreenState extends State<JournalsScreen> {
     );
   }
 
+  /// يفتح شاشة سجل العمليات للمدير.
+  Future<void> _openAuditLogs() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AuditLogsScreen(
+            session: widget.session,
+            auditLogApiService: AuditLogApiService(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// يفتح إدارة التبويبات والمصارف، ثم يحدّث الفلاتر والقائمة
+  /// (ربما تغيّر اسم تبويب يظهر في بطاقات المستندات).
+  Future<void> _openLookups() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => LookupsScreen(session: widget.session)),
+    );
+
+    if (!mounted) return;
+    setState(() => _lookupsVersion++);
+    await _loadJournals();
+  }
+
+  /// يفتح سلة المحذوفات للمدير ويحدث القائمة بعد الرجوع.
+  Future<void> _openTrash() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: TrashScreen(
+            session: widget.session,
+            journalApiService: widget.journalApiService,
+          ),
+        ),
+      ),
+    );
+
+    await _loadJournals();
+  }
+
   /// يفتح شاشة تغيير كلمة المرور للمستخدم الحالي.
   Future<void> _openChangePassword() async {
     await Navigator.of(context).push(
@@ -956,16 +1638,16 @@ class _JournalsScreenState extends State<JournalsScreen> {
     );
   }
 
-  /// يحذف اليومية بعد تأكيد المستخدم.
+  /// ينقل اليومية إلى سلة المحذوفات بعد تأكيد المستخدم.
   Future<void> _deleteJournal(JournalModel journal) async {
     final confirmed =
         await showDialog<bool>(
           context: context,
           builder: (context) {
             return AlertDialog(
-              title: const Text('حذف اليومية'),
+              title: const Text('نقل إلى سلة المحذوفات'),
               content: Text(
-                'هل تريد حذف اليومية رقم ${journal.journalNumber}؟',
+                'هل تريد نقل المستند رقم ${journal.journalNumber} إلى سلة المحذوفات؟ يمكنك استعادته لاحقاً.',
               ),
               actions: [
                 TextButton(
@@ -974,7 +1656,7 @@ class _JournalsScreenState extends State<JournalsScreen> {
                 ),
                 FilledButton(
                   onPressed: () => Navigator.of(context).pop(true),
-                  child: const Text('حذف'),
+                  child: const Text('نقل إلى السلة'),
                 ),
               ],
             );
@@ -991,12 +1673,12 @@ class _JournalsScreenState extends State<JournalsScreen> {
         session: widget.session,
         journalId: journal.id,
       );
-      _showMessage('تم حذف اليومية');
+      _showMessage('تم نقل المستند إلى سلة المحذوفات');
       await _loadJournals();
     } on ApiClientException catch (error) {
       _showMessage(error.message);
     } catch (_) {
-      _showMessage('تعذر حذف اليومية');
+      _showMessage('تعذر نقل المستند إلى سلة المحذوفات');
     }
   }
 
@@ -1010,6 +1692,15 @@ class _JournalsScreenState extends State<JournalsScreen> {
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
   }
+}
+
+/// زر واحد من أزرار الشريط العلوي.
+class _NavAction {
+  const _NavAction(this.icon, this.label, this.onPressed);
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
 }
 
 class _UserChip extends StatelessWidget {
@@ -1032,10 +1723,7 @@ class _UserChip extends StatelessWidget {
         children: [
           const Icon(Icons.account_circle_outlined, size: 18),
           const SizedBox(width: 6),
-          Text(
-            name,
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
+          Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(width: 6),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1112,11 +1800,20 @@ class _InfoBadge extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.value,
+    this.valueSpan,
   });
+
+  static const valueStyle = TextStyle(
+    fontWeight: FontWeight.w800,
+    color: Color(0xFF1C2421),
+  );
 
   final IconData icon;
   final String label;
   final String value;
+
+  /// نسخة منسقة اختيارية من القيمة (مثلاً مع إبراز كلمة البحث).
+  final TextSpan? valueSpan;
 
   @override
   Widget build(BuildContext context) {
@@ -1132,16 +1829,23 @@ class _InfoBadge extends StatelessWidget {
         children: [
           Icon(icon, size: 16, color: const Color(0xFF0F766E)),
           const SizedBox(width: 6),
-          Text(
-            '$label: ',
-            style: const TextStyle(
-              color: Color(0xFF64746F),
-              fontWeight: FontWeight.w700,
+          // العنوان والقيمة بنص واحد مرن: القيمة الطويلة (مثل اسم مصرف)
+          // تلتف لسطر ثاني بدل ما تطلع برا البطاقة بالهاتف.
+          Flexible(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: '$label: ',
+                    style: const TextStyle(
+                      color: Color(0xFF64746F),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  valueSpan ?? TextSpan(text: value, style: valueStyle),
+                ],
+              ),
             ),
-          ),
-          Text(
-            value,
-            style: const TextStyle(fontWeight: FontWeight.w800),
           ),
         ],
       ),

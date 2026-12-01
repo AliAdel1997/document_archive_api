@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Document Archive Api</string>
+	<string>أرشفة المستندات</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -45,5 +45,17 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<!-- الخادم يشتغل على http داخل الشبكة المحلية، و iOS يمنع http افتراضياً. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>التطبيق يستخدم الكامرة لتصوير المستندات وإرفاقها باليوميات.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>التطبيق يتصل بخادم الأرشفة الموجود على الشبكة المحلية.</string>
 </dict>
 </plist>

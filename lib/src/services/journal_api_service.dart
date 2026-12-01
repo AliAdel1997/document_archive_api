@@ -25,9 +25,23 @@ class JournalApiService {
     String fiscalYear = '',
     String month = '',
     String documentType = '',
+    DateTime? dateFrom,
+    DateTime? dateTo,
+    String amountMin = '',
+    String amountMax = '',
+    bool? hasAttachments,
+    String? classificationId,
+    String? bankId,
+    String sortBy = '',
+    String sortDir = 'desc',
     int page = 1,
     int pageSize = 20,
   }) async {
+    String formatDate(DateTime date) =>
+        '${date.year.toString().padLeft(4, '0')}-'
+        '${date.month.toString().padLeft(2, '0')}-'
+        '${date.day.toString().padLeft(2, '0')}';
+
     final queryParameters = <String, String>{
       'page': '$page',
       'pageSize': '$pageSize',
@@ -35,6 +49,15 @@ class JournalApiService {
       if (fiscalYear.trim().isNotEmpty) 'fiscalYear': fiscalYear.trim(),
       if (month.trim().isNotEmpty) 'month': month.trim(),
       if (documentType.trim().isNotEmpty) 'documentType': documentType.trim(),
+      if (dateFrom != null) 'dateFrom': formatDate(dateFrom),
+      if (dateTo != null) 'dateTo': formatDate(dateTo),
+      if (amountMin.trim().isNotEmpty) 'amountMin': amountMin.trim(),
+      if (amountMax.trim().isNotEmpty) 'amountMax': amountMax.trim(),
+      if (hasAttachments != null) 'hasAttachments': '$hasAttachments',
+      if (classificationId != null) 'classificationId': classificationId,
+      if (bankId != null) 'bankId': bankId,
+      if (sortBy.isNotEmpty) 'sortBy': sortBy,
+      if (sortBy.isNotEmpty) 'sortDir': sortDir,
     };
 
     final response = await _apiClient.get(
@@ -45,6 +68,25 @@ class JournalApiService {
     );
 
     return PaginatedJournals.fromJson(response);
+  }
+
+  /// يطلب من الخادم رقم المستند التالي المقترح لسنة ونوع محددين.
+  Future<String> suggestNextDocumentNumber({
+    required UserSession session,
+    required int fiscalYear,
+    required String documentType,
+  }) async {
+    final response = await _apiClient.get(
+      baseUrl: session.baseUrl,
+      path: '/journals/next-number',
+      token: session.token,
+      queryParameters: {
+        'fiscalYear': '$fiscalYear',
+        'documentType': documentType,
+      },
+    );
+
+    return response['nextDocumentNumber']?.toString() ?? '';
   }
 
   /// يجلب يومية واحدة مع مرفقاتها.
@@ -99,6 +141,53 @@ class JournalApiService {
     await _apiClient.delete(
       baseUrl: session.baseUrl,
       path: '/journals/$journalId',
+      token: session.token,
+    );
+  }
+
+  /// يجلب المستندات الموجودة في سلة المحذوفات.
+  Future<PaginatedJournals> fetchDeletedJournals({
+    required UserSession session,
+    String search = '',
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    final queryParameters = <String, String>{
+      'page': '$page',
+      'pageSize': '$pageSize',
+      if (search.trim().isNotEmpty) 'search': search.trim(),
+    };
+
+    final response = await _apiClient.get(
+      baseUrl: session.baseUrl,
+      path: '/journals/trash',
+      token: session.token,
+      queryParameters: queryParameters,
+    );
+
+    return PaginatedJournals.fromJson(response);
+  }
+
+  /// يستعيد مستنداً من سلة المحذوفات.
+  Future<void> restoreJournal({
+    required UserSession session,
+    required String journalId,
+  }) async {
+    await _apiClient.post(
+      baseUrl: session.baseUrl,
+      path: '/journals/$journalId/restore',
+      token: session.token,
+    );
+  }
+
+  /// يحذف مستنداً نهائياً من السلة مع مرفقاته.
+  Future<void> permanentlyDeleteJournal({
+    required UserSession session,
+    required String journalId,
+  }) async {
+    await _apiClient.delete(
+      baseUrl: session.baseUrl,
+      path: '/journals/$journalId/permanent',
       token: session.token,
     );
   }
@@ -166,6 +255,7 @@ class JournalApiService {
     );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      ApiClient.notifyIfUnauthorized(response);
       final message = _extractErrorMessage(response.body);
       throw ApiClientException(message);
     }
